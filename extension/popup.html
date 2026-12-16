@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ka">
+<meta charset="utf-8">
+<title>Vhome-Assistant</title>
+<style>
+  body { width: 285px; margin: 0; padding: 16px; background: #111827; color: white; font: 13px/1.5 Arial, sans-serif; }
+  strong { font-size: 16px; }
+  label { display: flex; gap: 6px; margin-top: 12px; }
+  p { color: #d1d5db; }
+  button { width: 100%; border: 0; padding: 10px; border-radius: 6px; background: #2563eb; color: white; cursor: pointer; }
+  button:disabled { opacity: .55; }
+</style>
+<strong id="version">Vhome-Assistant</strong>
+<label><input type="checkbox" id="auto"> ავტომატური განახლება</label>
+<p id="status" role="status"></p>
+<button id="check">განახლების შემოწმება</button>
+<script src="popup.js"></script>
+</html>

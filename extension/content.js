@@ -184,9 +184,31 @@
     box.dataset.sslaPanelBehavior = '1';
 
     const body = box.querySelector(options.bodySelector || '[data-assistant-body]');
+    if (body && globalThis.chrome?.storage?.local && chrome.storage.onChanged) {
+      const notice = document.createElement('div');
+      notice.style.cssText = 'color:#93c5fd;font:12px/1.4 Arial,sans-serif;margin:4px 0';
+      body.prepend(notice);
+      const updateNotice = (state, auto) => {
+        const v = state?.version;
+        const text = state?.state === 'pending' && auto !== false
+          ? 'განახლება ' + v + ' დაყენდება საიტების ჩანართების დახურვის შემდეგ.'
+          : state?.state === 'setup' ? 'განახლებისთვის საჭიროა Vhome-Assistant Setup.'
+          : state?.state === 'updated' && v === chrome.runtime.getManifest().version &&
+            Date.now() - state.checked < 86400000 ? 'განახლდა: ' + v : '';
+        notice.textContent = text;
+        notice.hidden = !text;
+      };
+      const refreshNotice = () => chrome.storage.local.get(['updateStatus', 'autoUpdate'],
+        data => updateNotice(data?.updateStatus, data?.autoUpdate));
+      chrome.storage.onChanged.addListener((changes, scope) => {
+        if (scope === 'local' && (changes.updateStatus || changes.autoUpdate)) refreshNotice();
+      });
+      refreshNotice();
+    }
     const minimizeButton = box.querySelector(options.minimizeSelector || '[data-assistant-minimize]');
     const header = box.firstElementChild;
     const title = header?.querySelector('strong');
+    if (title) title.textContent = globalThis.chrome?.runtime?.getManifest?.().name || 'Vhome-Assistant';
     const stateIcon = header?.querySelector('span[id$="-state"]');
     const actions = minimizeButton?.parentElement;
     if (!body || !minimizeButton || !header) return;
@@ -364,7 +386,7 @@
     ].join(';');
     box.innerHTML = '' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
-      '<strong>Assistant - 0.6.83</strong><div style="display:flex;align-items:center;gap:7px"><span id="ssla-state" class="ssla-state-icon" title="Status"></span><button id="ssla-min" style="border:0;background:#374151;color:white;border-radius:5px;padding:3px 7px;cursor:pointer">_</button></div></div>' +
+      '<strong>Vhome-Assistant</strong><div style="display:flex;align-items:center;gap:7px"><span id="ssla-state" class="ssla-state-icon" title="Status"></span><button id="ssla-min" style="border:0;background:#374151;color:white;border-radius:5px;padding:3px 7px;cursor:pointer">_</button></div></div>' +
       '<div id="ssla-body">' +
       '<button id="ssla-extract" class="ssla-btn primary">განცხადების აღება</button>' +
       '<button id="ssla-fill" class="ssla-btn primary">ფორმის შევსება</button>' +
@@ -2289,7 +2311,7 @@
     ].join(';');
     box.innerHTML = '' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
-      '<strong>Assistant - 0.6.83</strong><div style="display:flex;align-items:center;gap:7px"><span id="kvla-state" class="kvla-state-icon" title="Status"></span><button id="kvla-min" style="border:0;background:#334155;color:white;border-radius:5px;padding:3px 7px;cursor:pointer">_</button></div></div>' +
+      '<strong>Vhome-Assistant</strong><div style="display:flex;align-items:center;gap:7px"><span id="kvla-state" class="kvla-state-icon" title="Status"></span><button id="kvla-min" style="border:0;background:#334155;color:white;border-radius:5px;padding:3px 7px;cursor:pointer">_</button></div></div>' +
       '<div id="kvla-body">' +
       '<button id="kvla-extract" class="kvla-btn primary">განცხადების აღება</button>' +
       '<button id="kvla-fill" class="kvla-btn primary">ფორმის შევსება / ატვირთვა</button>' +
@@ -5058,7 +5080,7 @@
     box.style.cssText = ['position:fixed','z-index:2147483647','right:18px','bottom:18px','width:330px','background:#0f172a','color:white','border-radius:8px','box-shadow:0 12px 34px rgba(0,0,0,.32)','font:13px Arial,sans-serif','padding:12px','box-sizing:border-box'].join(';');
     box.innerHTML = '' +
       '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">' +
-      '<strong>Assistant - 0.6.83</strong><div style="display:flex;align-items:center;gap:7px"><span id="mhla-state" class="mhla-state-icon" title="Status"></span><button id="mhla-min" style="border:0;background:#334155;color:white;border-radius:5px;padding:3px 7px;cursor:pointer">_</button></div></div>' +
+      '<strong>Vhome-Assistant</strong><div style="display:flex;align-items:center;gap:7px"><span id="mhla-state" class="mhla-state-icon" title="Status"></span><button id="mhla-min" style="border:0;background:#334155;color:white;border-radius:5px;padding:3px 7px;cursor:pointer">_</button></div></div>' +
       '<div id="mhla-body">' +
       '<button id="mhla-extract" class="mhla-btn primary">MyHome განცხადების აღება</button>' +
       '<button id="mhla-fill" class="mhla-btn primary">MyHome ფორმის შევსება</button>' +
