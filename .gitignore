@@ -1,0 +1,15 @@
+/dist/
+/build/
+/node_modules/
+*.local.*
+*.log
+*.exe
+*.zip
+*.pfx
+*.pem
+*.key
+*.snk
+*.sig
+*.dpapi
+.env*
+.vs/
