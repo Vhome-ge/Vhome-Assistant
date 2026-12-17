@@ -1,18 +1,28 @@
+<!-- Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge) | SPDX-License-Identifier: GPL-3.0-only -->
 <!doctype html>
 <html lang="ka">
 <meta charset="utf-8">
 <title>Vhome-Assistant</title>
 <style>
   body { width: 285px; margin: 0; padding: 16px; background: #111827; color: white; font: 13px/1.5 Arial, sans-serif; }
-  strong { font-size: 16px; }
+  header { display:flex; align-items:center; gap:10px; }
+  strong { display:block; font-size:16px; }
+  a { color:#86efac; text-decoration:none; }
+  footer { margin-top:12px; display:flex; justify-content:space-between; }
   label { display: flex; gap: 6px; margin-top: 12px; }
   p { color: #d1d5db; }
   button { width: 100%; border: 0; padding: 10px; border-radius: 6px; background: #2563eb; color: white; cursor: pointer; }
   button:disabled { opacity: .55; }
 </style>
-<strong id="version">Vhome-Assistant</strong>
+<header>
+  <img src="vhome.png" width="42" height="42" alt="Vhome">
+  <div><strong id="version">Vhome-Assistant</strong>
+  <a href="https://vhome.ge/" target="_blank" rel="noopener noreferrer">Virtual Home | Vhome.ge</a></div>
+</header>
 <label><input type="checkbox" id="auto"> ავტომატური განახლება</label>
 <p id="status" role="status"></p>
 <button id="check">განახლების შემოწმება</button>
+<footer><a href="https://github.com/Vhome-ge/Vhome-Assistant" target="_blank" rel="noopener noreferrer">GitHub</a>
+<a href="NOTICE.txt" target="_blank">GPL-3.0-only</a></footer>
 <script src="popup.js"></script>
 </html>

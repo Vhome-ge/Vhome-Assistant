@@ -1,3 +1,5 @@
+// Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+// SPDX-License-Identifier: GPL-3.0-only
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

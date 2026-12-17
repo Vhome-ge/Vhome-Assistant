@@ -1,3 +1,5 @@
+// Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+// SPDX-License-Identifier: GPL-3.0-only
 window.__SSLA_KORTER_ADDRESS_DB = {
   "schemaVersion": 3,
   "generatedAt": "2026-07-14T08:24:16.260Z",

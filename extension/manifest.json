@@ -1,8 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Vhome-Assistant-0.6.84",
-  "version": "0.6.84",
-  "description": "Extracts Korter, VRGeorgia, or VHome listings and fills SS.ge, MyHome.ge, and Korter.ge listing forms.",
+  "name": "Vhome-Assistant-0.7.0",
+  "version": "0.7.0",
+  "author": "Virtual Home (Vhome.ge)",
+  "homepage_url": "https://github.com/Vhome-ge/Vhome-Assistant",
+  "icons": { "128": "vhome.png" },
+  "description": "Virtual Home (Vhome.ge) - Transfer real estate drafts between Vhome, SS, MyHome and Korter. Review before publishing.",
   "permissions": [
     "storage",
     "clipboardRead",
@@ -22,7 +25,13 @@
     "https://www.vhome.ge/*",
     "https://static-statements.tnet.ge/*",
     "https://*.tnet.ge/*",
-    "https://*/*"
+    "https://media.vhome.ge/*",
+    "https://res.cloudinary.com/*",
+    "https://vrgeorgia-api.onrender.com/*",
+    "https://*.korter.ge/*",
+    "https://*.korter.com/*",
+    "https://storage.googleapis.com/*",
+    "https://*.ss.ge/*"
   ],
   "content_scripts": [
     {
@@ -48,6 +57,7 @@
     "service_worker": "background.js"
   },
   "action": {
+    "default_icon": "vhome.png",
     "default_title": "Vhome-Assistant",
     "default_popup": "popup.html"
   }

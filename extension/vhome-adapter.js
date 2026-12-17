@@ -1,3 +1,5 @@
+// Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+// SPDX-License-Identifier: GPL-3.0-only
 (() => {
   if (!/(^|\.)(vhome|vrgeorgia)\.ge$/.test(location.hostname)) return;
   const text = value => String(value ?? '').replace(/\s+/g, ' ').trim();

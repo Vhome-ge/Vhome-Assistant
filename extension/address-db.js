@@ -1,3 +1,5 @@
+// Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+// SPDX-License-Identifier: GPL-3.0-only
 /* Generated from the SS seed files and the user-confirmed MyHome-to-VR/OSM review workbook. */
 window.__SSLA_ADDRESS_DB = {
   "schemaVersion": 3,

@@ -1,5 +1,9 @@
 {
   "name": "vhome-assistant",
+  "author": "Virtual Home (Vhome.ge)",
+  "license": "GPL-3.0-only",
+  "repository": "github:Vhome-ge/Vhome-Assistant",
+  "homepage": "https://vhome.ge/",
   "private": true,
   "scripts": {
     "test": "node --test tests/browser-updates.cjs && node tests/forms.cjs",

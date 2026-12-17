@@ -1,3 +1,5 @@
+# Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+# SPDX-License-Identifier: GPL-3.0-only
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $folder = Join-Path ([IO.Path]::GetTempPath()) ("AssistantTest-" + [guid]::NewGuid().ToString("N"))

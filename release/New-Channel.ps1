@@ -1,3 +1,5 @@
+# Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+# SPDX-License-Identifier: GPL-3.0-only
 param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$')][string]$Repository,
     [string]$ChannelFile = (Join-Path $PSScriptRoot 'channel.json'),

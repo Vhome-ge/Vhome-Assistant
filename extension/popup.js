@@ -1,3 +1,5 @@
+// Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+// SPDX-License-Identifier: GPL-3.0-only
 const auto = document.querySelector('#auto');
 const check = document.querySelector('#check');
 const statusText = document.querySelector('#status');

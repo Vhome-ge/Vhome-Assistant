@@ -1,3 +1,5 @@
+# Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+# SPDX-License-Identifier: GPL-3.0-only
 param([string]$ChannelFile = (Join-Path $PSScriptRoot '..\release\channel.json'), [string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path $PSScriptRoot -Parent

@@ -1,3 +1,5 @@
+// Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
+// SPDX-License-Identifier: GPL-3.0-only
 (() => {
   if (window.__SSLA_VR_PHOTO_KEY) return;
   const watermarked = /^\/vrgeorgia\/wm\/v\d+\/([a-f0-9]{40})\.webp$/i;
@@ -184,6 +186,15 @@
     box.dataset.sslaPanelBehavior = '1';
 
     const body = box.querySelector(options.bodySelector || '[data-assistant-body]');
+    if (body) {
+      const credit = document.createElement('a');
+      credit.href = 'https://vhome.ge/';
+      credit.target = '_blank';
+      credit.rel = 'noopener noreferrer';
+      credit.style.cssText = 'display:block;color:#86efac;font:12px/1.5 Arial,sans-serif;margin-top:7px;text-decoration:none';
+      credit.textContent = 'Virtual Home | Vhome.ge';
+      body.append(credit);
+    }
     if (body && globalThis.chrome?.storage?.local && chrome.storage.onChanged) {
       const notice = document.createElement('div');
       notice.style.cssText = 'color:#93c5fd;font:12px/1.4 Arial,sans-serif;margin:4px 0';
