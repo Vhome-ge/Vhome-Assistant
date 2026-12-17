@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "Vhome-Assistant-0.6.84",
+  "version": "0.6.84",
+  "description": "Extracts Korter, VRGeorgia, or VHome listings and fills SS.ge, MyHome.ge, and Korter.ge listing forms.",
+  "permissions": [
+    "storage",
+    "clipboardRead",
+    "clipboardWrite",
+    "debugger",
+    "alarms",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://home.ss.ge/*",
+    "https://static.ss.ge/*",
+    "https://statements.myhome.ge/*",
+    "https://www.myhome.ge/*",
+    "https://korter.ge/*",
+    "https://vrgeorgia.ge/*",
+    "https://vhome.ge/*",
+    "https://www.vhome.ge/*",
+    "https://static-statements.tnet.ge/*",
+    "https://*.tnet.ge/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://home.ss.ge/*",
+        "https://statements.myhome.ge/*",
+        "https://www.myhome.ge/*",
+        "https://korter.ge/*",
+        "https://vrgeorgia.ge/*",
+        "https://vhome.ge/*",
+        "https://www.vhome.ge/*"
+      ],
+      "js": [
+        "address-db.js",
+        "korter-address-db.js",
+        "vhome-adapter.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Vhome-Assistant",
+    "default_popup": "popup.html"
+  }
+}

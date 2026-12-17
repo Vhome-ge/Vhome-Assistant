@@ -1,0 +1,32 @@
+const auto = document.querySelector('#auto');
+const check = document.querySelector('#check');
+const statusText = document.querySelector('#status');
+document.querySelector('#version').textContent = chrome.runtime.getManifest().name;
+
+function show(result) {
+  const v = result?.version || '';
+  statusText.textContent = ({
+    current: 'დაყენებულია ბოლო ვერსია.',
+    available: 'ხელმისაწვდომია ' + v,
+    pending: v + ': განახლებისთვის დახურე განცხადებების გვერდები.',
+    updated: 'განახლდა: ' + v,
+    installing: 'მიმდინარეობს განახლება: ' + v,
+    setup: 'განახლებისთვის საჭიროა Vhome-Assistant Setup.',
+    error: 'განახლება ვერ დადასტურდა. სცადე ხელახლა.'
+  })[result?.state] || 'განახლება ჯერ არ შემოწმებულა.';
+}
+
+chrome.storage.local.get(['autoUpdate','updateStatus']).then(data => {
+  auto.checked = data.autoUpdate !== false;
+  show(data.updateStatus);
+});
+auto.onchange = async () => {
+  if (!await chrome.runtime.sendMessage({ type: 'assistant.auto', enabled: auto.checked })) auto.checked = !auto.checked;
+};
+check.onclick = async () => {
+  check.disabled = true;
+  statusText.textContent = 'მოწმდება…';
+  try { show(await chrome.runtime.sendMessage({ type: 'assistant.update' })); }
+  catch { show({ state: 'error' }); }
+  finally { check.disabled = false; }
+};
