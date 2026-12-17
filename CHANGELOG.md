@@ -1,5 +1,11 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.0.0 - Virtual Home for Windows
+- Download Vhome-Assistant-Setup.exe for the initial install or repair. Review the browsers and choose Install.
+- Signed extension updates check at startup and every six hours. Close supported listing tabs to apply pending updates.
+- Requires public access to GitHub release assets for automatic delivery. Setup changes and new permissions may require user approval.
+- Includes the original Vhome attribution, GPLv3 notices and local test tools.
+
 ## 0.9.9 - Windows release candidate
 - Validate the release build, signing process and native updater before stable distribution.
 - For this initial installation run Vhome-Assistant-Setup.exe, not the source ZIP.

@@ -1,43 +1,55 @@
-# Vhome-Assistant
+# Vhome-Assistant | Virtual Home
 
-Windows installer and browser extension for transferring real-estate listing drafts between VHome, SS, MyHome and Korter. Review a draft before publishing. The extension and Windows Setup have separate version numbers.
+[![Windows checks](https://github.com/Vhome-ge/Vhome-Assistant/actions/workflows/release.yml/badge.svg)](https://github.com/Vhome-ge/Vhome-Assistant/actions)
+[Virtual Home](https://vhome.ge/) · [Releases](https://github.com/Vhome-ge/Vhome-Assistant/releases) · [Changelog](CHANGELOG.md) · [License](LICENSE)
 
-## Repository and releases
+Vhome-Assistant helps transfer real-estate listing drafts between Vhome, SS.ge, MyHome.ge and Korter.ge. Always review the destination form before publishing. The Assistant does not publish your listing.
 
-Keep the repository name stable (for example, `Vhome-Assistant`). Use `v0.6.84` for the first release tag and `Vhome-Assistant-0.6.84` as its title. The local tag `v0.6.83` preserves the extension before updates were added.
+## Windows installation
 
-This checkout has no production release channel. The publisher chooses a GitHub release repository before building a distributable installer. The current downloader expects anonymously accessible release assets. A private development repo can be separate, but a public extension ZIP exposes the extension source. Do not ship a GitHub token. A fully private channel needs an authenticated distribution mechanism first.
+1. Download **[Vhome-Assistant-Setup.exe](https://github.com/Vhome-ge/Vhome-Assistant/releases/latest/download/Vhome-Assistant-Setup.exe)** from the latest stable release. A prerelease is only available from its own release page.
+2. Open Setup, review the selected browsers, and click **Install**. Save unfinished work first. Wait for **Finish** and verify that each selected browser succeeded.
+3. Reopen listing tabs to load the new panel. Use the toolbar popup to check the version and control automatic updates.
 
-## Test locally
+This is an unpacked developer-mode installation, not a browser-store release. The target is Windows 10/11 with .NET Framework 4.8, on supported Chromium browsers. Setup detects Chrome, Edge, Brave and Opera variants. Edge is off by default. Browser rules, enterprise policy, language, Windows security prompts or changes to browser controls can prevent automated installation. Do not disable Windows security. There is no guarantee of unattended installation. The ZIP alone does not register the helper.
 
-On Windows with .NET Framework 4.8, PowerShell 7, Node.js 22+ and Google Chrome:
+**Repair:** run the current Setup again with the affected browsers selected. **Remove:** use the popup's uninstall control and confirm in each browser, or remove the extension through that browser's extensions page. Removing the browser extension does not delete the shared helper, files, backups or logs.
+
+## Updates
+
+Install the new Setup once per Windows user and select the browsers where you want updates. Older builds without the helper cannot bootstrap themselves. With automatic updates enabled, the toolbar checks on browser startup and every six hours; failed downloads retry after 30 minutes. Pending updates wait until listing tabs in that browser close. Multiple browsers can share the installed folder.
+
+The helper uses the public GitHub Releases endpoint. It validates the pinned publisher signature, version, archive hash, names and manifest policy. It preserves a backup before swapping files and attempts to restore the old folder if the swap fails. A signed release is not a Windows Authenticode signature. Updates that change browser permissions, the approved file list or the Windows helper require a new Setup. A private repository or blocked GitHub connection prevents anonymous updates.
+
+## Local data and permissions
+
+- The extension uses browser storage and the clipboard to transfer drafts. Copying a listing can replace clipboard contents. Do not copy sensitive information on shared computers.
+- Site access covers listing pages and photo hosts. Uploading a draft sends the selected data and images to the destination site. No listing data is needed for GitHub update checks.
+- The debugger permission supports precise clicks for SS and Korter controls. Alarms and native messaging support update checks.
+- The installed files, logs and backups live in Documents\Assistant. Helper registrations are per-user and stored under LocalAppData\Assistant\updates. Do not post raw logs containing profile information.
+
+## Test and build
+
+On Windows with PowerShell 7, .NET Framework 4.8, Node.js 24, npm and Google Chrome:
 
 ```powershell
-npm install
+npm install --ignore-scripts
 npm test
 npm run test:windows
+pwsh -File installer/Build.ps1
 ```
 
-Or, with Playwright already available to Node, run `node --test tests/browser-updates.cjs`, `node tests/forms.cjs` and `pwsh -NoProfile -File tests/updates.ps1`. The form tests use intercepted Chrome pages and the update tests use a temporary signing identity, a simulated release and an isolated install folder. They do not publish listings or create GitHub releases.
+The Chrome tests intercept pages with local fixtures. The Windows tests use a separate temporary signing identity and installation directory. No listing is published. Building Setup uses the existing public channel file and does not require a private key.
 
-## Prepare a release
+## Publish an official version
 
-1. Once the release location is chosen, run the following once on the publishing PC. Substitute the actual release repository. Commit only the public channel configuration, never a private key.
+1. Update the three-part version and matching name in `extension/manifest.json`. Update `CHANGELOG.md`, review the diff and run both test suites.
+2. From the original Windows publisher account run `pwsh -File release/Prepare.ps1 -Approve`. This creates assets under `dist/` and a signed approval in `release/approved/`. Never replace an existing approval or distribute a test installer.
+3. Commit the code and signed approval, then push main and the matching tag, e.g. `v1.0.0`. GitHub Actions runs the tests, rebuilds the ZIP and Setup, verifies the ZIP against the offline signature and publishes the release. Tags beginning with v0. are prereleases. Only a stable release becomes the automatic update target.
+4. Verify an anonymous download and test on a separate Windows profile. Never ship a GitHub token in the client.
 
-   ```powershell
-   pwsh -File release/New-Channel.ps1 -Repository OWNER/REPO
-   ```
+The publisher key is protected by Windows DPAPI under %LOCALAPPDATA%\AssistantPublisher outside the checkout. Retain access to that account and key. Forks must use their own release identity and channel and change the workflow repository guard. A clean publisher can create a new channel with `release/New-Channel.ps1 -Repository OWNER/REPO` only when no channel or key already exists. Replacing a production key requires redistributing Setup.
 
-   This writes `release/channel.json` (repo and public key) and protects a private key with Windows DPAPI under `%LOCALAPPDATA%\AssistantPublisher`. Retain access to that Windows account and key. Losing the key or changing the pinned channel requires a new Setup for existing users.
+## Open source
 
-2. On each subsequent release, increase the three-part version and set the matching name in `extension/manifest.json`. Run the tests, then run `pwsh -File release/Prepare.ps1` as the publishing user. This builds and signs locally. It does **not** publish or install anything.
-
-3. Review the three output files in `dist/`. For 0.6.84, attach `assistant.json`, `Vhome-Assistant-0.6.84.zip` and `Vhome-Assistant-0.6.84-Setup-1.0.24.exe` to a draft GitHub Release tagged `v0.6.84`. Use the exact generated ZIP, not GitHub's source archive. Only publish as the latest stable release when ready. Never overwrite an existing version. The release signature covers the extension ZIP hash, version and repository, not the Windows EXE.
-
-## Installed behavior
-
-Existing 0.6.83 and earlier installations need the new Setup once for the Windows helper and browser permissions. Loading the extension folder alone does not register the helper. The existing Documents\Assistant\extension path and draft keys are retained.
-
-The popup allows automatic updates to be switched off and provides a manual update check. With updates on, the extension checks at browser startup and every six hours. A pending update waits for supported listing tabs in that browser to close. Browsers sharing the same installation can pick up an already applied update on their next check.
-
-The helper validates the release signature, version, archive hash, file list and manifest policy before replacing the installed extension. The previous directory is retained in Documents\Assistant\backups. Updates requiring new permissions or a native helper change require a new Setup. Test real downloads and browser registration on a separate profile before distributing to users.
+Copyright (C) 2026 Virtual Home (Vhome.ge). Licensed under [GPL-3.0-only](LICENSE) with the attribution term in [NOTICE.txt](NOTICE.txt). Retain the original attribution and identify modified versions. Distribute corresponding source with covered binaries under the applicable GPL terms. No warranty. Third-party listings and photos are not part of this license.

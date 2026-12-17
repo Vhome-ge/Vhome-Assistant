@@ -29,12 +29,34 @@ class UpdateTest {
         byte[] index = File.ReadAllBytes(Path.Combine(root,"assistant.json"));
         var request = new Request { action = "check", installed = "0.6.84", version = version };
         var target = Path.Combine(root,"extension");
-        Directory.CreateDirectory(target);
         var content = ExtensionFiles.Validate(zip,version);
         var old = Json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(content["manifest.json"]));
         old["version"] = request.installed;
         old["name"] = "Vhome-Assistant-" + request.installed;
         var file = Path.Combine(target,"manifest.json");
+        if (args.Length == 2) {
+            var previous = Path.GetFileNameWithoutExtension(args[1]).Substring(ExtensionFiles.Prefix.Length);
+            var original = File.ReadAllBytes(args[1]);
+            ExtensionFiles.Install(root,original,previous,false);
+            request.installed = previous;
+            Func<string,int,byte[]> local = (url,limit) => {
+                if (url == "https://github.com/" + repo + "/releases/latest/download/assistant.json") return index;
+                if (url == "https://github.com/" + repo + "/releases/download/v" + version + "/" + ExtensionFiles.Prefix + version + ".zip") return zip;
+                throw new Exception("Unexpected release request");
+            };
+            Func<string> simulate = () => Json.Serialize(UpdateHost.Run(root,request,local,repo,Channel.PublicKey));
+            Check(simulate().Contains("available"), "production update offered: " + previous + " to " + version);
+            request.action = "apply";
+            Check(simulate().Contains("reload"), "production signature and installation accepted");
+            Check(content.All(p=>File.ReadAllBytes(Path.Combine(target,p.Key)).SequenceEqual(p.Value)), "all installed bytes match");
+            var backup = Directory.GetDirectories(Path.Combine(root,"backups")).Single();
+            Check(ExtensionFiles.Validate(original,previous).All(p=>File.ReadAllBytes(Path.Combine(backup,p.Key)).SequenceEqual(p.Value)), "previous version backed up intact");
+            request.installed = version;
+            request.action = "check";
+            Check(simulate().Contains("current"), "second check is idempotent");
+            return;
+        }
+        Directory.CreateDirectory(target);
         File.WriteAllText(file,Json.Serialize(old));
         var source = (byte[])zip.Clone();
         var descriptor = (byte[])index.Clone();

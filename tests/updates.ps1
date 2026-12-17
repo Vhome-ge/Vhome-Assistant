@@ -1,5 +1,6 @@
 # Vhome-Assistant | Copyright (C) 2026 Virtual Home (Vhome.ge)
 # SPDX-License-Identifier: GPL-3.0-only
+param([string]$PreviousPackage)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $folder = Join-Path ([IO.Path]::GetTempPath()) ("AssistantTest-" + [guid]::NewGuid().ToString("N"))
@@ -27,3 +28,14 @@ $report = Join-Path $folder 'test.txt'
 $process = Start-Process -FilePath $setup.FullName -ArgumentList ('--self-test "'+$report+'"') -PassThru -WindowStyle Hidden -Wait
 if (!(Test-Path -LiteralPath $report) -or $process.ExitCode -gt 0) {throw 'Setup self-test failed'}
 Get-Content -LiteralPath $report
+if ($PreviousPackage) {
+    $name = (Get-Content -Raw -LiteralPath (Join-Path $root 'extension\manifest.json') | ConvertFrom-Json).name
+    $production = Join-Path $folder 'upgrade'
+    New-Item -Path $production -ItemType Directory | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root "dist\$name.zip"),(Join-Path $root 'dist\assistant.json') -Destination $production
+    $code[0] = Join-Path $root 'build\Channel.cs'
+    & $compiler /nologo /target:exe /main:UpdateTest /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$runner" @code
+    if ($LASTEXITCODE) { throw 'Cannot compile upgrade test' }
+    & $runner $production (Resolve-Path -LiteralPath $PreviousPackage).Path
+    if ($LASTEXITCODE) { throw 'Production upgrade test failed' }
+}
