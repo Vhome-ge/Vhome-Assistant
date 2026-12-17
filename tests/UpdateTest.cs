@@ -27,13 +27,13 @@ class UpdateTest {
               ExtensionFiles.VersionOf("Vhome-Assistant-0.6.84-other") == null, "unrelated extensions ignored");
         byte[] zip = File.ReadAllBytes(Path.Combine(root,"Vhome-Assistant-" + version + ".zip"));
         byte[] index = File.ReadAllBytes(Path.Combine(root,"assistant.json"));
-        var request = new Request { action = "check", installed = "0.6.83", version = version };
+        var request = new Request { action = "check", installed = "0.6.84", version = version };
         var target = Path.Combine(root,"extension");
         Directory.CreateDirectory(target);
         var content = ExtensionFiles.Validate(zip,version);
         var old = Json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(content["manifest.json"]));
         old["version"] = request.installed;
-        old["name"] = "Assistant - " + request.installed;
+        old["name"] = "Vhome-Assistant-" + request.installed;
         var file = Path.Combine(target,"manifest.json");
         File.WriteAllText(file,Json.Serialize(old));
         var source = (byte[])zip.Clone();
@@ -55,7 +55,7 @@ class UpdateTest {
         Reject(()=>run(), "forged signature");
         descriptor = index;
         request.action = "apply";
-        request.version = "1.0.0";
+        request.version = "0.0.1";
         Reject(()=>run(), "release changed during update");
         request.version = version;
         source[5] ^= 1;
@@ -67,8 +67,13 @@ class UpdateTest {
         Reject(()=>run(), "changed permissions");
         old = Json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(content["manifest.json"]));
         old["version"] = request.installed;
-        old["name"] = "Assistant - " + request.installed;
+        old["name"] = "Vhome-Assistant-" + request.installed;
         File.WriteAllText(file,Json.Serialize(old));
+        using (File.Open(Path.Combine(root, ".install.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)) {
+            bool blocked = false;
+            try { run(); } catch (IOException) { blocked = true; }
+            Check(blocked && File.ReadAllText(file).Contains(request.installed), "concurrent installer preserves existing extension");
+        }
         Check(run().Contains("reload") && File.ReadAllBytes(file).SequenceEqual(content["manifest.json"]), "signed version installed");
         Check(Directory.GetDirectories(Path.Combine(root,"backups")).Length == 1, "one backup");
         Check(run().Contains("reload"), "already updated by another browser");

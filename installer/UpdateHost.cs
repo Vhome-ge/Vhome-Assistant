@@ -60,6 +60,7 @@ namespace AssistantSetup {
             if (request.action != "check" && request.action != "apply") throw new InvalidDataException();
             var manifest = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(root,"extension","manifest.json")));
             var disk = Parse(Convert.ToString(manifest["version"]));
+            if (Convert.ToString(manifest["name"]) != ExtensionFiles.Prefix + disk) throw new InvalidDataException("Wrong application.");
             var current = Parse(request.installed);
             if (disk > current) return new { state = "reload", version = disk.ToString() };
             if (disk < current) throw new InvalidDataException("Installation mismatch.");

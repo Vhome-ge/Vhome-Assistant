@@ -3,6 +3,7 @@
 (() => {
   const host = 'ge.assistant.updates.' + chrome.runtime.id;
   const alarm = 'assistant.updates';
+  const retry = alarm + '.retry';
   const installed = chrome.runtime.getManifest().version;
   const local = chrome.storage.local;
   const urls = chrome.runtime.getManifest().content_scripts.flatMap(script => script.matches);
@@ -11,6 +12,11 @@
   async function display(state, version = '') {
     const updateStatus = { state, version, checked: Date.now() };
     await local.set({ updateStatus });
+    if (state === 'error' && (await local.get('autoUpdate')).autoUpdate !== false) {
+      await chrome.alarms.create(retry, { delayInMinutes: 30 });
+    } else {
+      await chrome.alarms.clear(retry);
+    }
     const waiting = ['available', 'pending', 'setup'].includes(state);
     await chrome.action.setBadgeText({ text: waiting ? '↑' : state === 'error' ? '!' : '' });
     const name = chrome.runtime.getManifest().name;
@@ -22,6 +28,7 @@
     const { autoUpdate = true } = await local.get('autoUpdate');
     if (!autoUpdate) {
       await chrome.alarms.clear(alarm);
+      await chrome.alarms.clear(retry);
       return;
     }
     if (!await chrome.alarms.get(alarm)) {
@@ -69,7 +76,7 @@
 
   chrome.runtime.onInstalled.addListener(() => configure());
   chrome.runtime.onStartup.addListener(() => configure().then(() => check()));
-  chrome.alarms.onAlarm.addListener(a => { if (a.name === alarm) return check(); });
+  chrome.alarms.onAlarm.addListener(a => { if (a.name === alarm || a.name === retry) return check(); });
   // A waiting update can proceed as soon as the last listing tab closes.
   chrome.tabs.onRemoved.addListener(async () => {
     const { updateStatus, autoUpdate } = await local.get(['updateStatus', 'autoUpdate']);

@@ -32,7 +32,9 @@ function fixture({ enabled = true, state = 'available', tabs = 0, fail = false }
       return Array(tabs);
     }, onRemoved:event('close') },
     storage: {local:{get:async()=>storage, set:async o=>Object.assign(storage,o)}},
-    alarms: {onAlarm:event('alarm'),get:async()=>undefined,create:async (_,a)=>{storage.period=a.periodInMinutes;},clear:async()=>{storage.period=null;}},
+    alarms: {onAlarm:event('alarm'),get:async()=>undefined,
+      create:async (name,a)=>{if(name.endsWith('.retry')) storage.retry=a.delayInMinutes; else storage.period=a.periodInMinutes;},
+      clear:async name=>{if(name.endsWith('.retry')) storage.retry=null; else storage.period=null;}},
     action: {setBadgeText:async x=>{storage.badge=x.text;},setTitle:async()=>{}}
   };
   vm.runInNewContext(code,{chrome});
@@ -67,6 +69,17 @@ test('missing helper requires setup, no retry loop',async()=>{
   const f=fixture({fail:true});await f.listeners.startup();
   assert.equal(f.storage.updateStatus.state,'setup');
   assert.deepEqual(f.calls,['check']);
+});
+test('network errors schedule a retry that respects opt-out',async()=>{
+  const f=fixture({state:'error'});
+  await f.listeners.startup();
+  assert.equal(f.storage.retry,30);
+  await f.listeners.alarm({name:'assistant.updates.retry'});
+  assert.deepEqual(f.calls,['check','check']);
+  await new Promise(resolve=>f.listeners.message({type:'assistant.auto',enabled:false},f.popup,resolve));
+  assert.equal(f.storage.retry,null);
+  await f.listeners.alarm({name:'assistant.updates.retry'});
+  assert.deepEqual(f.calls,['check','check']);
 });
 test('another browser already installed the version',async()=>{
   const f=fixture({state:'reload'});await f.listeners.startup();
