@@ -1,5 +1,9 @@
 # Vhome-Assistant | Virtual Home
 
+## 0.9.9 - Windows release candidate
+- Validate the release build, signing process and native updater before stable distribution.
+- For this initial installation run Vhome-Assistant-Setup.exe, not the source ZIP.
+
 ## 0.9.5 - Release automation
 - Build the Windows installer and verify the extension package against a signed checksum before publication.
 - Run Chrome form fixtures and Windows checks before releasing a tagged version.

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Vhome-Assistant-0.9.5",
-  "version": "0.9.5",
+  "name": "Vhome-Assistant-0.9.9",
+  "version": "0.9.9",
   "author": "Virtual Home (Vhome.ge)",
   "homepage_url": "https://github.com/Vhome-ge/Vhome-Assistant",
   "icons": { "128": "vhome.png" },
