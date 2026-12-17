@@ -219,7 +219,28 @@
     const minimizeButton = box.querySelector(options.minimizeSelector || '[data-assistant-minimize]');
     const header = box.firstElementChild;
     const title = header?.querySelector('strong');
-    if (title) title.textContent = globalThis.chrome?.runtime?.getManifest?.().name || 'Vhome-Assistant';
+    if (title) {
+      title.textContent = globalThis.chrome?.runtime?.getManifest?.().name || 'Vhome-Assistant';
+      title.style.cssText = 'display:flex;align-items:center;gap:7px;min-width:0;line-height:1.3';
+      const link = document.createElement('a');
+      link.href = 'https://vhome.ge/';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.title = 'Vhome.ge | Virtual Home';
+      link.setAttribute('aria-label', link.title);
+      link.draggable = false;
+      link.style.cssText = 'display:block;flex:0 0 24px;width:24px;height:24px;cursor:pointer';
+      const icon = document.createElement('img');
+      icon.alt = 'Vhome';
+      icon.draggable = false;
+      icon.style.cssText = 'display:block;width:24px;height:24px;object-fit:contain;border-radius:4px';
+      link.append(icon);
+      globalThis.chrome?.runtime?.sendMessage?.({ type: 'VHOME_BRAND_ICON' }, src => {
+        if (chrome.runtime.lastError || typeof src !== 'string' || !src.startsWith('data:image/png;base64,')) return;
+        icon.onload = () => title.prepend(link);
+        icon.src = src;
+      });
+    }
     const stateIcon = header?.querySelector('span[id$="-state"]');
     const actions = minimizeButton?.parentElement;
     if (!body || !minimizeButton || !header) return;
@@ -298,7 +319,7 @@
       header.style.marginBottom = collapsed ? '0' : expanded.headerMargin;
       header.style.minHeight = collapsed ? '45px' : expanded.headerMinHeight;
       header.style.justifyContent = collapsed ? 'center' : expanded.headerJustify;
-      if (title) title.style.display = collapsed ? 'none' : '';
+      if (title) title.style.display = collapsed ? 'none' : 'flex';
       if (stateIcon) stateIcon.style.display = collapsed ? 'none' : '';
       if (actions) actions.style.gap = collapsed ? '4px' : expanded.actionGap;
       minimizeButton.style.padding = collapsed ? '0' : expanded.buttonPadding;
@@ -321,7 +342,7 @@
     header.style.cursor = 'grab';
     header.style.userSelect = 'none';
     header.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || event.target.closest('button')) return;
+      if (event.button !== 0 || event.target.closest('button, a')) return;
       const rect = box.getBoundingClientRect();
       drag = { offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top };
       header.style.cursor = 'grabbing';

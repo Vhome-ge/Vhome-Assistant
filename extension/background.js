@@ -2,6 +2,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 if (typeof importScripts === 'function') importScripts('updates.js');
 
+// Keep the local logo private to the extension without exposing resources to sites.
+let brandIcon;
+function readBrandIcon() {
+  if (!brandIcon) {
+    brandIcon = fetch(chrome.runtime.getURL('vhome.png'))
+      .then(response => {
+        if (!response.ok) throw new Error('Missing brand icon');
+        return response.arrayBuffer();
+      })
+      .then(buffer => 'data:image/png;base64,' + arrayBufferToBase64(buffer))
+      .catch(() => { brandIcon = null; return ''; });
+  }
+  return brandIcon;
+}
+
 function arrayBufferToBase64(buffer) {
   let binary = '';
   const bytes = new Uint8Array(buffer);
@@ -14,6 +29,10 @@ function arrayBufferToBase64(buffer) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message) return false;
+  if (message.type === 'VHOME_BRAND_ICON' && sender.id === chrome.runtime.id) {
+    readBrandIcon().then(sendResponse);
+    return true;
+  }
 
   if (message.type === 'KORTER_AUTOCOMPLETE_CLICK' || message.type === 'SS_WIZARD_CLICK') {
     (async () => {

@@ -1,5 +1,11 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.0.2 - Opera setup and Vhome links
+- Setup 1.1.1 verifies the current folder in standard Opera just as it does for Chrome and Opera Air.
+- Setup minimizes while working and returns with Finish selected. Partial results identify unverified browsers and allow a targeted retry.
+- Click the Vhome logo in a listing panel or the toolbar popup to open Vhome.ge in a separate tab.
+- Rerun Setup for installer changes. Automatic extension updates do not replace the Windows installer.
+
 ## 1.0.1 - Stable Windows release
 - Correct Windows argument handling for the stable GitHub release. The 1.0.0 tag built successfully but was not published by the release job.
 

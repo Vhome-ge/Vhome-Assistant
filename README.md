@@ -8,7 +8,7 @@ Vhome-Assistant helps transfer real-estate listing drafts between Vhome, SS.ge, 
 ## Windows installation
 
 1. Download **[Vhome-Assistant-Setup.exe](https://github.com/Vhome-ge/Vhome-Assistant/releases/latest/download/Vhome-Assistant-Setup.exe)** from the latest stable release. A prerelease is only available from its own release page.
-2. Open Setup, review the selected browsers, and click **Install**. Save unfinished work first. Wait for **Finish** and verify that each selected browser succeeded.
+2. Open Setup, review the selected browsers, and click **Install**. Save unfinished work first. Setup minimizes while working. Browser windows and the Windows folder picker still need focus; avoid typing until Setup returns. Check the verified count before choosing **Finish**. For partial results, **Retry** runs only the browsers still checked.
 3. Reopen listing tabs to load the new panel. Use the toolbar popup to check the version and control automatic updates.
 
 This is an unpacked developer-mode installation, not a browser-store release. The target is Windows 10/11 with .NET Framework 4.8, on supported Chromium browsers. Setup detects Chrome, Edge, Brave and Opera variants. Edge is off by default. Browser rules, enterprise policy, language, Windows security prompts or changes to browser controls can prevent automated installation. Do not disable Windows security. There is no guarantee of unattended installation. The ZIP alone does not register the helper.

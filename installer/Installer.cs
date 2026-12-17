@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Virtual Home (Vhome.ge)")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 Virtual Home (Vhome.ge)")]
 [assembly: AssemblyProduct("Vhome-Assistant")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 namespace AssistantSetup {
     internal sealed class BrowserInfo {
@@ -339,6 +339,11 @@ namespace AssistantSetup {
                 || OperaName(airVersion.Exe, "") != "Opera Air"
                 || OperaName(@"C:\Browsers\Opera GX\opera.exe", "") != "Opera GX") throw new Exception("Opera install-family isolation failed.");
             checks.Add("PASS Opera launcher/versioned executable identity and deduplication; sibling browsers rejected");
+            if (!BrowserInstaller.RequiresDirectoryVerification(air)
+                || !BrowserInstaller.RequiresDirectoryVerification(new BrowserInfo { Name = "Opera", Process = "opera" })
+                || !BrowserInstaller.RequiresDirectoryVerification(new BrowserInfo { Name = "Google Chrome", Process = "chrome" }))
+                throw new Exception("Verified directory selection was bypassed.");
+            checks.Add("PASS standard Opera, Air and Chrome use verified current folder selection");
             using (var form = new SetupForm()) {
                 var boxes = form.BrowserBoxes;
                 int expected = boxes.Count(c => DefaultSelected((BrowserInfo)c.Tag));
@@ -352,7 +357,10 @@ namespace AssistantSetup {
             }
             checks.Add("PASS browser checkboxes: compatible browsers selected except Edge, no Internet Explorer, empty selection disabled");
             if (!SetupForm.AllVerified(2, 2, false) || SetupForm.AllVerified(0, 0, false) || SetupForm.AllVerified(2, 1, false) || SetupForm.AllVerified(2, 2, true)) throw new Exception("Finish accepted an empty, partial or canceled batch.");
-            checks.Add("PASS Finish requires a nonempty fully verified, noncanceled batch");
+            checks.Add("PASS partial or canceled batches are not reported as successful");
+            SetupForm.TestCompletion();
+            checks.Add("PASS 2/3 result names Opera, defaults to Finish and offers only the unverified browser for retry");
+            checks.Add("PASS verified result defaults to Finish even when a setup tab was retained");
             const string testId = "bpnaopglihcofpmmihlncdapnmfgaepb";
             if (BrowserInstaller.DetailIdFromTexts(new[] { "ID", testId, "ID: " + testId }) != testId
                 || BrowserInstaller.DetailIdFromTexts(new[] { "x" + testId, new string('q', 32) }) != ""
@@ -403,6 +411,7 @@ namespace AssistantSetup {
         private readonly TextBox log = new TextBox();
         private readonly Label status = new Label();
         private readonly ProgressBar progress = new ProgressBar();
+        private readonly NotifyIcon notification = new NotifyIcon();
         private bool busy;
         private volatile bool cancelRequested;
         internal SetupForm() {
@@ -413,6 +422,11 @@ namespace AssistantSetup {
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.White;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            notification.Icon = Icon;
+            notification.Text = Program.ExtensionName;
+            notification.BalloonTipClicked += delegate { ShowResultWindow(); };
+            notification.Click += delegate { ShowResultWindow(); };
+            Disposed += delegate { notification.Dispose(); };
             var logo = new PictureBox { Image = Icon.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom, Left = 24, Top = 14, Width = 44, Height = 44 };
             var title = new Label { Text = Program.ExtensionName, Font = new Font("Segoe UI", 16, FontStyle.Bold), Left = 80, Top = 9, Width = 590, Height = 32 };
             var credit = new Label { Text = "Virtual Home  |  Vhome.ge  |  GPL-3.0-only", Left = 82, Top = 41, Width = 550, Height = 22, ForeColor = Color.FromArgb(18,112,65) };
@@ -422,12 +436,20 @@ namespace AssistantSetup {
             browsers.FlowDirection = FlowDirection.TopDown; browsers.WrapContents = false; browsers.AutoScroll = true;
             foreach (var browser in Program.DiscoverBrowsers()) {
                 var box = new CheckBox { Text = browser.ToString(), AccessibleName = browser.ToString(), Tag = browser, Checked = Program.DefaultSelected(browser), Enabled = browser.Supported, Width = 520, Height = 25, Margin = new Padding(0, 0, 0, 3), AutoEllipsis = true };
-                box.CheckedChanged += delegate { if (!busy) { close.Text = "Close"; AcceptButton = install; } UpdateInstallState(); };
+                box.CheckedChanged += delegate {
+                    if (!busy) {
+                        close.Text = "Close"; install.Text = "Install"; install.Visible = true;
+                        AcceptButton = install; status.ForeColor = ForeColor;
+                        notification.Visible = false;
+                    }
+                    UpdateInstallState();
+                };
                 BrowserBoxes.Add(box); browsers.Controls.Add(box);
             }
             var folderLabel = new Label { Text = "Folder", Left = 24, Top = 232, Width = 90 };
             var folder = new TextBox { Text = Program.Target, ReadOnly = true, Left = 125, Top = 227, Width = 548, BackColor = Color.FromArgb(248, 249, 250), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            status.SetBounds(24, 268, 649, 25); status.Text = "Install enables developer mode and signed automatic updates. Run again to repair."; status.AutoEllipsis = true;
+            status.SetBounds(24, 258, 649, 41); status.Text = "Setup enables developer mode and signed updates. Browser windows may appear.\r\nPlease wait for the result before using the keyboard or mouse."; status.AutoEllipsis = true;
+            status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             progress.SetBounds(24, 300, 649, 5); progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             log.SetBounds(24, 321, 649, 151); log.Multiline = true; log.ReadOnly = true; log.AccessibleName = "Installation log"; log.ScrollBars = ScrollBars.Vertical; log.BackColor = Color.FromArgb(248, 249, 250); log.BorderStyle = BorderStyle.FixedSingle; log.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             install.Text = "Install"; install.SetBounds(464, 495, 100, 33); install.Anchor = AnchorStyles.Bottom | AnchorStyles.Right; install.BackColor = Color.FromArgb(22, 135, 73); install.ForeColor = Color.White; install.FlatStyle = FlatStyle.Flat;
@@ -441,8 +463,71 @@ namespace AssistantSetup {
         internal bool InstallEnabled { get { return install.Enabled; } }
         internal List<BrowserInfo> SelectedBrowsers() { return BrowserBoxes.Where(c => c.Checked && ((BrowserInfo)c.Tag).Supported).Select(c => (BrowserInfo)c.Tag).ToList(); }
         internal static bool AllVerified(int selected, int verified, bool canceled) { return selected > 0 && verified == selected && !canceled; }
+        internal static void TestCompletion() {
+            using (var form = new SetupForm()) {
+                var selected = new[] { "Google Chrome", "Opera", "Opera Air" }
+                    .Select(name => new BrowserInfo { Name = name, Supported = true }).ToList();
+                form.BrowserBoxes.Clear();
+                foreach (var browser in selected) {
+                    var box = new CheckBox { Checked = true, Tag = browser };
+                    form.browsers.Controls.Add(box);
+                    form.BrowserBoxes.Add(box);
+                }
+                var confirmed = new List<BrowserInfo> { selected[0], selected[2] };
+                form.DisplayResult(selected, confirmed, false, 1, false);
+                if (form.status.Text != "Setup finished: 2/3 verified. Not verified: Opera."
+                    || !form.SelectedBrowsers().SequenceEqual(new[] { selected[1] })
+                    || form.AcceptButton != form.close || form.close.Text != "Finish" || !form.InstallEnabled || form.install.Text != "Retry")
+                    throw new Exception("Partial result did not isolate Opera.");
+                form.DisplayResult(selected, selected, false, 1, false);
+                if (!form.status.Text.Contains("Installation complete: 3/3") || form.AcceptButton != form.close ||
+                        form.close.Text != "Finish" || form.InstallEnabled || form.progress.Value != 100)
+                    throw new Exception("Finish state did not match a successful batch.");
+            }
+        }
+        internal static string BatchSummary(int total, string[] missing, bool canceled) {
+            string count = (total - missing.Length) + "/" + total + " verified";
+            if (canceled) return "Setup canceled: " + count;
+            return missing.Length == 0 ? "Installation complete: " + count
+                : "Setup finished: " + count + ". Not verified: " + String.Join(", ", missing) + ".";
+        }
+        private void ShowResultWindow() {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            BringToFront();
+            Activate();
+            if (!busy) close.Focus();
+        }
+        internal void DisplayResult(List<BrowserInfo> selected, List<BrowserInfo> confirmed, bool canceled, int cleanupPending, bool show) {
+            var missing = selected.Except(confirmed).ToList();
+            bool success = AllVerified(selected.Count, confirmed.Count, canceled);
+            if (missing.Count > 0) {
+                foreach (var box in BrowserBoxes) box.Checked = missing.Contains((BrowserInfo)box.Tag);
+            }
+            busy = false;
+            progress.Style = ProgressBarStyle.Blocks;
+            progress.Value = selected.Count == 0 ? 0 : 100 * confirmed.Count / selected.Count;
+            close.Text = "Finish";
+            close.BackColor = Color.FromArgb(22, 135, 73);
+            close.ForeColor = Color.White;
+            close.FlatStyle = FlatStyle.Flat;
+            install.Visible = !success;
+            install.Text = "Retry";
+            browsers.Enabled = !success;
+            UpdateInstallState();
+            AcceptButton = close;
+            string summary = BatchSummary(selected.Count, missing.Select(b => b.Name).ToArray(), canceled);
+            status.ForeColor = success ? Color.FromArgb(18, 112, 65) : Color.FromArgb(150, 60, 0);
+            Write(summary);
+            if (cleanupPending != 0) log.AppendText("Some setup tabs were left open for safety." + Environment.NewLine);
+            if (!show) return;
+            ShowResultWindow();
+            try {
+                notification.Visible = true;
+                notification.ShowBalloonTip(5000, Program.ExtensionName, summary, success ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            } catch (System.ComponentModel.Win32Exception) { /* The visible result remains available without a tray. */ }
+        }
         private void UpdateInstallState() {
-            install.Enabled = !busy && SelectedBrowsers().Count > 0;
+            install.Enabled = !busy && browsers.Enabled && SelectedBrowsers().Count > 0;
             install.BackColor = install.Enabled ? Color.FromArgb(22, 135, 73) : Color.FromArgb(224, 228, 232);
             install.ForeColor = install.Enabled ? Color.White : Color.FromArgb(100, 105, 110);
         }
@@ -453,6 +538,7 @@ namespace AssistantSetup {
         }
         private bool ConfirmAirRestart() {
             return (bool)Invoke(new Func<bool>(delegate {
+                ShowResultWindow();
                 return MessageBox.Show(this, "Opera Air is not exposing its extension controls. Save any unfinished work before continuing.\r\n\r\nRestart Opera Air to continue installation? Existing tabs will be requested for restoration, but unsaved form input is not guaranteed to survive. No browser will be force-closed.", "Restart Opera Air", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
             }));
         }
@@ -460,11 +546,16 @@ namespace AssistantSetup {
             var selected = SelectedBrowsers();
             if (selected.Count == 0) { Write("No browsers selected"); return; }
             busy = true; cancelRequested = false; UpdateInstallState(); close.Text = "Cancel"; browsers.Enabled = false; progress.Style = ProgressBarStyle.Marquee;
+            AcceptButton = null;
+            status.ForeColor = ForeColor;
+            close.BackColor = SystemColors.Control; close.ForeColor = ForeColor;
+            notification.Visible = false;
+            WindowState = FormWindowState.Minimized;
             var started = DateTime.UtcNow;
             var worker = new Thread(delegate() {
                 string logPath = "";
                 var results = new List<object>();
-                int verified = 0;
+                var confirmed = new List<BrowserInfo>();
                 int cleanupPending = 0;
                 try {
                     Write("Preparing extension files");
@@ -480,7 +571,7 @@ namespace AssistantSetup {
                             Program.RegisterUpdater(browser, id);
                             Write(browser.Name + ": signed update helper registered");
                             results.Add(new { browser = browser.Name, success = true, extensionId = id, error = "", developerModeInitially = automation.InitialDeveloperMode, openedTabs = automation.OpenedTabs, closedTabs = automation.ClosedTabs, cleanupWarnings = automation.CleanupWarnings.ToArray() });
-                            verified++;
+                            confirmed.Add(browser);
                             if (automation.CleanupWarnings.Count > 0) cleanupPending++;
                             Write(browser.Name + ": verified " + Program.Version);
                         } catch (OperationCanceledException) { throw; }
@@ -491,11 +582,11 @@ namespace AssistantSetup {
                             Write("Diagnostic: " + ex.ToString());
                         }
                     }
-                    Write((AllVerified(selected.Count, verified, cancelRequested) ? "Finish: " : "Incomplete: ") + verified + "/" + selected.Count + " verified" + (cleanupPending > 0 ? "; some setup tabs could not be closed safely" : ""));
                 } catch (OperationCanceledException) { Write("Canceled. Prepared files were retained; nothing was removed."); }
                 catch (Exception ex) { Write("Not installed / not verified: " + ex.Message); }
                 finally {
                     Invoke(new Action(delegate {
+                        DisplayResult(selected, confirmed, cancelRequested, cleanupPending, true);
                         try {
                             if (logPath.Length == 0 && Directory.Exists(Program.Root)) {
                                 string logs = Path.Combine(Program.Root, "logs");
@@ -507,10 +598,6 @@ namespace AssistantSetup {
                             }
                             if (logPath.Length > 0) File.WriteAllText(logPath, log.Text, Encoding.UTF8);
                         } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                        bool success = AllVerified(selected.Count, verified, cancelRequested);
-                        busy = false; progress.Style = ProgressBarStyle.Blocks; progress.Value = success ? 100 : 0; close.Text = success ? "Finish" : "Close"; browsers.Enabled = true; UpdateInstallState();
-                        AcceptButton = success ? close : install;
-                        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                     }));
                 }
             });
@@ -987,7 +1074,14 @@ namespace AssistantSetup {
                 return found;
             }, value => value != IntPtr.Zero, 20000, "The browser did not expose the uniquely identified setup window.");
             FocusBrowser();
+            RequestAccessibility();
+            var timer = Stopwatch.StartNew();
             var tab = NativeTabs().Where(item => (item.Current.Name ?? "").Contains(token)).ToArray();
+            while (tab.Length == 0 && timer.ElapsedMilliseconds < 2500) {
+                CheckCanceled();
+                Thread.Sleep(150);
+                tab = NativeTabs().Where(item => (item.Current.Name ?? "").Contains(token)).ToArray();
+            }
             if (tab.Length == 1) ownedTabs.Add(new TabLease { Window = handle, Key = TabKey(tab[0]) });
             else CleanupWarning("The bootstrap tab identity is unavailable; it will not be closed blindly.");
         }
@@ -1285,10 +1379,13 @@ namespace AssistantSetup {
             }, IntPtr.Zero);
             return result;
         }
+        internal static bool RequiresDirectoryVerification(BrowserInfo target) {
+            return target.Process == "chrome" || target.Process == "opera";
+        }
         private void SelectFolder() {
             var dialog = Wait(FolderDialog, value => value != null, 7000, "Extension folder chooser did not appear.");
             if (chooserOpenedHere) ownedChooserWindow = new IntPtr(dialog.Current.NativeWindowHandle);
-            if (browser.Process == "chrome" || browser.IsOperaAir) { SelectVerifiedFolder(dialog); return; }
+            if (RequiresDirectoryVerification(browser)) { SelectVerifiedFolder(dialog); return; }
             var content = ById(dialog, "ContentText");
             if (content != null) {
                 string message = (content.Current.Name ?? "").Replace("\\\\", "\\").Replace('/', '\\');

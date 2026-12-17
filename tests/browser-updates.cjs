@@ -8,6 +8,25 @@ const path = require('node:path');
 const manifest = require('../extension/manifest.json');
 const code = fs.readFileSync(path.join(__dirname, '../extension/updates.js'), 'utf8');
 
+test('the panel receives the bundled Vhome logo from the extension worker', async()=>{
+  const icon = fs.readFileSync(path.join(__dirname,'../extension/vhome.png'));
+  const worker = fs.readFileSync(path.join(__dirname,'../extension/background.js'),'utf8');
+  let listener, reads = 0;
+  const runtime = {id:'a'.repeat(32), getURL:s=>'chrome-extension://local/'+s, onMessage:{addListener:f=>{listener=f;}}};
+  vm.runInNewContext(worker, {chrome:{runtime}, btoa, fetch:async url=>{
+    assert.equal(url, 'chrome-extension://local/vhome.png');
+    reads++;
+    return {ok:true,arrayBuffer:async()=>icon.buffer.slice(icon.byteOffset,icon.byteOffset+icon.length)};
+  }});
+  const request = {type:'VHOME_BRAND_ICON'};
+  assert.equal(listener(request,{id:'other'},()=>assert.fail()),false);
+  for(let i=0;i<2;i++){
+    const reply=await new Promise(resolve=>listener(request,{id:runtime.id},resolve));
+    assert.equal(reply,'data:image/png;base64,'+icon.toString('base64'));
+  }
+  assert.equal(reads,1);
+});
+
 function fixture({ enabled = true, state = 'available', tabs = 0, fail = false } = {}) {
   const storage = { autoUpdate: enabled };
   const calls = [], listeners = {};

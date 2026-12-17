@@ -25,15 +25,20 @@ async function test(label, fn) {
   try { await fn(); report.push({label,pass:true}); console.log('PASS',label); }
   catch (error) { report.push({label,pass:false,error:error.message}); console.error(label,error.message.slice(0,450)); process.exitCode=1; }
 }
-async function fixture(browser,url,html,check) {
+async function fixture(browser,url,html,check,withLogo=false) {
   const page=await browser.newPage({serviceWorkers:'block'});
   try {
     await page.route('**/*', r=> r.request().url()===url ? r.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><meta charset=utf-8>'+html}) :
       r.request().resourceType()==='image' ? r.fulfill({contentType:'image/png',body:tiny}) : r.abort());
     await page.goto(url);
-    await page.evaluate(m => {
-      Object.defineProperty(window.chrome, 'runtime', {value:{getManifest:()=>m},configurable:true});
-    }, manifest);
+    const logo = withLogo ? 'data:image/png;base64,' + fs.readFileSync(path.join(root,'vhome.png')).toString('base64') : '';
+    await page.evaluate(({m,logo}) => {
+      const runtime = {getManifest:()=>m};
+      if (logo) runtime.sendMessage = (msg,respond) => {
+        if (msg.type === 'VHOME_BRAND_ICON') respond(logo);
+      };
+      Object.defineProperty(window.chrome, 'runtime', {value:runtime,configurable:true});
+    }, {m:manifest,logo});
     await page.evaluate(d=>{
       localStorage.setItem('ssListingAssistantDraft',JSON.stringify(d));
       Object.defineProperty(navigator, 'clipboard', {value:{readText:async()=>''}});
@@ -50,11 +55,22 @@ async function run() {
     const mh='https://statements.myhome.ge/ka/statement/create';
     for (const url of [mh,'https://vhome.ge/property/test-100588','https://korter.ge/property/create',
       'https://home.ss.ge/ka/udzravi-qoneba/create']) {
-      await test(new URL(url).hostname + ' versioned panel name',()=>fixture(browser,url,'<main></main>', async p=>{
+      await test(new URL(url).hostname + ' versioned panel and linked Vhome logo',()=>fixture(browser,url,'<main></main>', async p=>{
         const title = p.locator('[data-ssla-panel-behavior="1"] > div:first-child strong');
         assert.equal(await title.textContent(), 'Vhome-Assistant-' + version);
-        assert.ok(await title.evaluate(el=>el.scrollWidth <= el.clientWidth && el.getClientRects().length === 1));
-      }));
+        const link = title.locator('a');
+        await link.waitFor({state:'visible'});
+        assert.ok(await title.evaluate(el=>el.scrollWidth <= el.clientWidth && el.getClientRects().length === 1 &&
+          el.firstChild.querySelector('img').naturalWidth > 0));
+        assert.equal(await link.getAttribute('href'),'https://vhome.ge/');
+        assert.equal(await link.getAttribute('target'),'_blank');
+        await p.context().route('https://vhome.ge/', r=>r.fulfill({body:'Vhome'}));
+        const before = await title.boundingBox();
+        const [opened] = await Promise.all([p.waitForEvent('popup'), link.click()]);
+        assert.equal(opened.url(),'https://vhome.ge/');
+        await opened.close();
+        assert.deepEqual(await title.boundingBox(),before);
+      },true));
     }
     await test('Korter repeated fill keeps confirmed map controls',()=>fixture(browser,'https://korter.ge/property/create',
       '<input name="street" data-invalid="false" value="დიმიტრი გულიას ქუჩა"><input name="houseNumber" data-invalid="false" value="1">',async p=>{
