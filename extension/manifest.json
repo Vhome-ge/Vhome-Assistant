@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "Vhome-Assistant-1.0.2",
-  "version": "1.0.2",
+  "name": "Vhome-Assistant-1.0.3",
+  "version": "1.0.3",
   "author": "Virtual Home (Vhome.ge)",
   "homepage_url": "https://github.com/Vhome-ge/Vhome-Assistant",
   "icons": { "128": "vhome.png" },
   "description": "Virtual Home (Vhome.ge) - Transfer real estate drafts between Vhome, SS, MyHome and Korter. Review before publishing.",
   "permissions": [
     "storage",
+    "scripting",
     "clipboardRead",
     "clipboardWrite",
     "debugger",

@@ -9,7 +9,7 @@ Vhome-Assistant helps transfer real-estate listing drafts between Vhome, SS.ge, 
 
 1. Download **[Vhome-Assistant-Setup.exe](https://github.com/Vhome-ge/Vhome-Assistant/releases/latest/download/Vhome-Assistant-Setup.exe)** from the latest stable release. A prerelease is only available from its own release page.
 2. Open Setup, review the selected browsers, and click **Install**. Save unfinished work first. Setup minimizes while working. Browser windows and the Windows folder picker still need focus; avoid typing until Setup returns. Check the verified count before choosing **Finish**. For partial results, **Retry** runs only the browsers still checked.
-3. Reopen listing tabs to load the new panel. Use the toolbar popup to check the version and control automatic updates.
+3. The assistant attaches to open listing tabs without reloading their pages. Use the toolbar popup to check the version and control automatic updates.
 
 This is an unpacked developer-mode installation, not a browser-store release. The target is Windows 10/11 with .NET Framework 4.8, on supported Chromium browsers. Setup detects Chrome, Edge, Brave and Opera variants. Edge is off by default. Browser rules, enterprise policy, language, Windows security prompts or changes to browser controls can prevent automated installation. Do not disable Windows security. There is no guarantee of unattended installation. The ZIP alone does not register the helper.
 
@@ -17,7 +17,9 @@ This is an unpacked developer-mode installation, not a browser-store release. Th
 
 ## Updates
 
-Install the new Setup once per Windows user and select the browsers where you want updates. Older builds without the helper cannot bootstrap themselves. With automatic updates enabled, the toolbar checks on browser startup and every six hours; failed downloads retry after 30 minutes. Pending updates wait until listing tabs in that browser close. Multiple browsers can share the installed folder.
+**Upgrading from 1.0.2 or earlier:** run the current Windows Setup once with your browsers selected. Older clients cannot grant the new scripting permission automatically. Wait for active assistant work to finish before running Setup.
+
+With automatic updates enabled, the toolbar checks on browser startup and every six hours; failed downloads retry after 30 minutes. From 1.0.3 onward, open listing tabs do not block updates. If the assistant is copying a listing, filling a form or uploading photos, automatic updates wait for the last command in this browser to finish. The new panel replaces the old one without closing tabs or refreshing the site. Multiple browsers can share the installed folder.
 
 The helper uses the public GitHub Releases endpoint. It validates the pinned publisher signature, version, archive hash, names and manifest policy. It preserves a backup before swapping files and attempts to restore the old folder if the swap fails. A signed release is not a Windows Authenticode signature. Updates that change browser permissions, the approved file list or the Windows helper require a new Setup. A private repository or blocked GitHub connection prevents anonymous updates.
 
@@ -26,6 +28,7 @@ The helper uses the public GitHub Releases endpoint. It validates the pinned pub
 - The extension uses browser storage and the clipboard to transfer drafts. Copying a listing can replace clipboard contents. Do not copy sensitive information on shared computers.
 - Site access covers listing pages and photo hosts. Uploading a draft sends the selected data and images to the destination site. No listing data is needed for GitHub update checks.
 - The debugger permission supports precise clicks for SS and Korter controls. Alarms and native messaging support update checks.
+- The scripting permission reconnects the bundled panel to already-open matching tabs after installation and extension reload.
 - The installed files, logs and backups live in Documents\Assistant. Helper registrations are per-user and stored under LocalAppData\Assistant\updates. Do not post raw logs containing profile information.
 
 ## Test and build
@@ -35,6 +38,8 @@ On Windows with PowerShell 7, .NET Framework 4.8, Node.js 24, npm and Google Chr
 ```powershell
 npm install --ignore-scripts
 npm test
+npx playwright install chromium --no-shell
+node tests/open-tabs.cjs
 npm run test:windows
 pwsh -File installer/Build.ps1
 ```

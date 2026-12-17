@@ -29,13 +29,13 @@ test('the panel receives the bundled Vhome logo from the extension worker', asyn
 
 function fixture({ enabled = true, state = 'available', tabs = 0, fail = false } = {}) {
   const storage = { autoUpdate: enabled };
-  const calls = [], listeners = {};
+  const calls = [], listeners = {}, attached = [];
   const event = name => ({ addListener: fn => { listeners[name] = fn; } });
   const chrome = {
     runtime: {
       id: 'a'.repeat(32),
       getManifest: () => manifest, getURL: name => 'chrome-extension://test/' + name,
-      onStartup: event('startup'), onInstalled: event('installed'), onMessage: event('message'),
+      onStartup: event('startup'), onInstalled: event('installed'), onMessage: event('message'), onConnect: event('job'),
       sendNativeMessage: async (host, message) => {
         assert.equal(host, 'ge.assistant.updates.' + 'a'.repeat(32));
         assert.equal(message.installed, manifest.version);
@@ -48,25 +48,69 @@ function fixture({ enabled = true, state = 'available', tabs = 0, fail = false }
     },
     tabs: { query: async q => {
       assert.ok(q.url.includes('https://korter.ge/*'));
-      return Array(tabs);
-    }, onRemoved:event('close') },
+      return Array.from({length:tabs},(_,id)=>({id,discarded:id===2}));
+    } },
+    scripting:{executeScript:async ({target,files})=>{
+      assert.deepEqual(files,manifest.content_scripts[0].js);
+      attached.push(target.tabId);
+      if(target.tabId===1) throw Error('tab closed');
+    }},
     storage: {local:{get:async()=>storage, set:async o=>Object.assign(storage,o)}},
     alarms: {onAlarm:event('alarm'),get:async()=>undefined,
       create:async (name,a)=>{if(name.endsWith('.retry')) storage.retry=a.delayInMinutes; else storage.period=a.periodInMinutes;},
       clear:async name=>{if(name.endsWith('.retry')) storage.retry=null; else storage.period=null;}},
     action: {setBadgeText:async x=>{storage.badge=x.text;},setTitle:async()=>{}}
   };
-  vm.runInNewContext(code,{chrome});
-  return {listeners,calls,storage,close:async()=>{tabs=0;await listeners.close();},popup:{url:chrome.runtime.getURL('popup.html'),id:chrome.runtime.id}};
+  vm.runInNewContext(code,{chrome,setInterval,clearInterval});
+  function job(){
+    let finish,ready;
+    listeners.job({name:'assistant.job',sender:{id:chrome.runtime.id,tab:{id:1}},
+      onDisconnect:{addListener:fn=>{finish=fn;}},postMessage:m=>{ready=m;}});
+    assert.equal(ready,'ready');
+    return finish;
+  }
+  return {listeners,calls,storage,attached,job,chrome,popup:{url:chrome.runtime.getURL('popup.html'),id:chrome.runtime.id}};
 }
 
-test('applies only when listing pages are closed',async()=>{
-  const f=fixture({tabs:2});await f.listeners.startup();
+test('idle open pages do not block updates and reattach without page reloads',async()=>{
+  const f=fixture({tabs:4});await f.listeners.startup();
   assert.equal(f.storage.period,360);
+  assert.deepEqual(f.calls,['check','apply','reload']);
+  await f.listeners.installed();
+  assert.deepEqual(f.attached,[0,1,3]);
+});
+test('waits only for active commands then immediately resumes',async()=>{
+  const f=fixture({tabs:4}), done=f.job(), second=f.job();
+  await f.listeners.startup();
   assert.equal(f.storage.updateStatus.state,'pending');
+  assert.equal(f.storage.retry,1);
+  await done();
   assert.deepEqual(f.calls,['check']);
-  await f.close();
+  await second();
   assert.deepEqual(f.calls,['check','check','apply','reload']);
+  assert.equal(f.storage.retry,null);
+});
+test('a command started during download delays reload without a second install',async()=>{
+  const f=fixture({tabs:1}), runtime=f.chrome.runtime, native=runtime.sendNativeMessage;
+  let done;
+  runtime.sendNativeMessage=async(host,message)=>{
+    if(message.action==='apply') done=f.job();
+    return native(host,message);
+  };
+  await f.listeners.startup();
+  assert.deepEqual(f.calls,['check','apply']);
+  assert.equal(f.storage.updateStatus.state,'pending');
+  runtime.sendNativeMessage=async()=>({state:'reload',version:'0.7.1'});
+  await done();
+  assert.deepEqual(f.calls,['check','apply','reload']);
+});
+test('disabling automatic updates while busy cancels pending work',async()=>{
+  const f=fixture({tabs:1}), done=f.job();
+  await f.listeners.startup();
+  await new Promise(resolve=>f.listeners.message({type:'assistant.auto',enabled:false},f.popup,resolve));
+  await done();
+  assert.deepEqual(f.calls,['check']);
+  assert.equal(f.storage.retry,null);
 });
 test('disabled means no automatic checks, manual check still works',async()=>{
   const f=fixture({enabled:false});await f.listeners.startup();

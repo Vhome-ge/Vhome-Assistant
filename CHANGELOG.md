@@ -1,5 +1,10 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.0.3 - Updates with open tabs
+- Run Setup once to upgrade from 1.0.2 or earlier. This adds the scripting permission to reconnect the assistant without refreshing a site.
+- Automatic updates wait for active assistant commands, not for users to close their listing tabs.
+- Reattach panels to open pages after installation and updates, leaving unsaved forms in place.
+
 ## 1.0.2 - Opera setup and Vhome links
 - Setup 1.1.1 verifies the current folder in standard Opera just as it does for Chrome and Opera Air.
 - Setup minimizes while working and returns with Finish selected. Partial results identify unverified browsers and allow a targeted retry.

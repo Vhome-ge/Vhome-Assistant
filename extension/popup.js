@@ -17,7 +17,7 @@ function show(result) {
   statusText.textContent = ({
     current: 'დაყენებულია ბოლო ვერსია.',
     available: 'ხელმისაწვდომია ' + v,
-    pending: v + ': განახლებისთვის დახურე განცხადებების გვერდები.',
+    pending: v + ': განახლება გაგრძელდება მიმდინარე მოქმედების დასრულების შემდეგ.',
     updated: 'განახლდა: ' + v,
     installing: 'მიმდინარეობს განახლება: ' + v,
     setup: 'განახლებისთვის საჭიროა Vhome-Assistant Setup.',

@@ -202,7 +202,7 @@
       const updateNotice = (state, auto) => {
         const v = state?.version;
         const text = state?.state === 'pending' && auto !== false
-          ? 'განახლება ' + v + ' დაყენდება საიტების ჩანართების დახურვის შემდეგ.'
+          ? 'განახლება ' + v + ' გაგრძელდება მიმდინარე მოქმედების დასრულების შემდეგ.'
           : state?.state === 'setup' ? 'განახლებისთვის საჭიროა Vhome-Assistant Setup.'
           : state?.state === 'updated' && v === chrome.runtime.getManifest().version &&
             Date.now() - state.checked < 86400000 ? 'განახლდა: ' + v : '';
@@ -391,7 +391,20 @@
     }
   }
 
-  window.__SSLA_LOG_UI = { completionMessage, completionMode, statusMode, render, installPanelBehavior };
+  function command(action) {
+    return async function (...args) {
+      if (!globalThis.chrome?.runtime?.id) return action(...args);
+      const port = chrome.runtime.connect({ name: 'assistant.job' });
+      const ready = await new Promise(resolve => {
+        port.onMessage.addListener(message => resolve(message === 'ready'));
+        port.onDisconnect.addListener(() => resolve(false));
+      });
+      if (!ready) return;
+      try { return await action(...args); }
+      finally { port.disconnect(); }
+    };
+  }
+  window.__SSLA_LOG_UI = { completionMessage, completionMode, statusMode, render, installPanelBehavior, command };
 })();
 
 (() => {
@@ -433,11 +446,11 @@
     box.appendChild(style);
     document.documentElement.appendChild(box);
     window.__SSLA_LOG_UI.installPanelBehavior(box, { bodySelector: '#ssla-body', minimizeSelector: '#ssla-min' });
-    box.querySelector('#ssla-extract').addEventListener('click', extractAndSave);
-    box.querySelector('#ssla-fill').addEventListener('click', fillFromDraft);
+    box.querySelector('#ssla-extract').addEventListener('click', window.__SSLA_LOG_UI.command(extractAndSave));
+    box.querySelector('#ssla-fill').addEventListener('click', window.__SSLA_LOG_UI.command(fillFromDraft));
     box.querySelector('#ssla-open').addEventListener('click', () => status('უსაფრთხოების გამო ავტომატური გადასვლა გამორთულია. SS-ზე ხელით გახსენი ატვირთვის ფორმა და მერე დააჭირე ფორმის შევსებას.'));
-    box.querySelector('#ssla-preview').addEventListener('click', previewDraft);
-    box.querySelector('#ssla-clear').addEventListener('click', async () => { await saveDraft(null); status('Draft წაიშალა'); });
+    box.querySelector('#ssla-preview').addEventListener('click', window.__SSLA_LOG_UI.command(previewDraft));
+    box.querySelector('#ssla-clear').addEventListener('click', window.__SSLA_LOG_UI.command(async () => { await saveDraft(null); status('Draft წაიშალა'); }));
     updateButtonHints();
     return box;
   }
@@ -832,7 +845,7 @@
       (listing.priceUsd ? listing.priceUsd + ' USD' : ''), 'warning');
     button.textContent = 'მონაცემების აღდგენა #' + listing.sourceListingId + ' (ფოტოების გარეშე)';
     button.hidden = false;
-    button.onclick = () => fillFromDraft({ listing, gallery });
+    button.onclick = window.__SSLA_LOG_UI.command(() => fillFromDraft({ listing, gallery }));
   }
 
   async function fillFromDraft(restore) {
@@ -2357,9 +2370,9 @@
     box.appendChild(style);
     document.documentElement.appendChild(box);
     window.__SSLA_LOG_UI.installPanelBehavior(box, { bodySelector: '#kvla-body', minimizeSelector: '#kvla-min' });
-    box.querySelector('#kvla-extract').addEventListener('click', extractAndSave);
-    box.querySelector('#kvla-fill').addEventListener('click', fillFromDraft);
-    box.querySelector('#kvla-preview').addEventListener('click', previewDraft);
+    box.querySelector('#kvla-extract').addEventListener('click', window.__SSLA_LOG_UI.command(extractAndSave));
+    box.querySelector('#kvla-fill').addEventListener('click', window.__SSLA_LOG_UI.command(fillFromDraft));
+    box.querySelector('#kvla-preview').addEventListener('click', window.__SSLA_LOG_UI.command(previewDraft));
     box.querySelector('#kvla-cover').addEventListener('click', chooseKorterCover);
     if (isVr) {
       persistentPanel = box;
@@ -4408,7 +4421,7 @@
       preview.alt = button.title;
       preview.style.cssText = 'display:block;width:100%;height:76px;object-fit:contain';
       button.append(preview);
-      button.onclick = () => moveKorterCover(cards, urls, i);
+      button.onclick = window.__SSLA_LOG_UI.command(() => moveKorterCover(cards, urls, i));
       choices.append(button);
     }
   }
@@ -5099,6 +5112,7 @@
   if (!location.hostname.includes('statements.myhome.ge') && !location.hostname.includes('www.myhome.ge')) return;
   if (window.__myhomeListingAssistantV0520) return;
   window.__myhomeListingAssistantV0520 = true;
+  document.getElementById('myhome-listing-assistant')?.remove();
 
   const DRAFT_KEY = 'ssListingAssistantDraft';
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -5124,9 +5138,9 @@
     box.appendChild(style);
     document.documentElement.appendChild(box);
     window.__SSLA_LOG_UI.installPanelBehavior(box, { bodySelector: '#mhla-body', minimizeSelector: '#mhla-min' });
-    box.querySelector('#mhla-extract').addEventListener('click', extractMyHomeAndSave);
-    box.querySelector('#mhla-fill').addEventListener('click', fillMyHomeFromDraft);
-    box.querySelector('#mhla-preview').addEventListener('click', previewDraft);
+    box.querySelector('#mhla-extract').addEventListener('click', window.__SSLA_LOG_UI.command(extractMyHomeAndSave));
+    box.querySelector('#mhla-fill').addEventListener('click', window.__SSLA_LOG_UI.command(fillMyHomeFromDraft));
+    box.querySelector('#mhla-preview').addEventListener('click', window.__SSLA_LOG_UI.command(previewDraft));
     updateMyHomeButtonHints();
     return box;
   }
