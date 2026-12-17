@@ -1,0 +1,26 @@
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$folder = Join-Path ([IO.Path]::GetTempPath()) ("AssistantTest-" + [guid]::NewGuid().ToString("N"))
+New-Item -Path $folder -ItemType Directory | Out-Null
+$channel = Join-Path $folder 'channel.json'
+& (Join-Path $root 'release\New-Channel.ps1') -Repository 'test-only/assistant-fixture' -KeyDirectory $folder -ChannelFile $channel
+try {
+    & (Join-Path $root 'release\Prepare.ps1') -OutputDirectory $folder -ChannelFile $channel -KeyDirectory $folder
+} finally {
+    Remove-Item -LiteralPath (Join-Path $folder 'release-key.dpapi')
+}
+$runner = Join-Path $folder 'UpdateTest.exe'
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$code = @((Join-Path $folder 'build\Channel.cs'))
+$code += @('installer\ExtensionFiles.cs','installer\UpdateHost.cs','tests\UpdateTest.cs') | ForEach-Object { Join-Path $root $_ }
+& $compiler /nologo /target:exe /main:UpdateTest /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$runner" @code
+if ($LASTEXITCODE) { throw 'Cannot compile test' }
+& $runner $folder
+if ($LASTEXITCODE) { throw 'Update tests failed' }
+& node (Join-Path $root 'tests\host-protocol.cjs') (Join-Path $folder 'build\AssistantUpdates.exe')
+if ($LASTEXITCODE) { throw 'Native host protocol tests failed' }
+$setup = Get-ChildItem -LiteralPath $folder -Filter 'Vhome-Assistant-*-Setup-*.exe' | Select-Object -First 1
+$report = Join-Path $folder 'test.txt'
+$process = Start-Process -FilePath $setup.FullName -ArgumentList ('--self-test "'+$report+'"') -PassThru -WindowStyle Hidden -Wait
+if (!(Test-Path -LiteralPath $report) -or $process.ExitCode -gt 0) {throw 'Setup self-test failed'}
+Get-Content -LiteralPath $report

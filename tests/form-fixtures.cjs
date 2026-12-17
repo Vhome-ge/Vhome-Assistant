@@ -1,0 +1,164 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+
+const key = 'ssListingAssistantDraft';
+const draft = { source: 'vhome.ge', currency: 'GEL', priceGel: 141155, priceUsd: 54500 };
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64');
+const photos = Array.from({ length: 7 }, (_, n) => 'https://media.vhome.ge/vrgeorgia/properties/fixture-' + n + '.png');
+
+async function inject(page, version, hooks = false) {
+  const release = path.resolve(__dirname, '../extension');
+  for (const name of require(path.join(release, 'manifest.json')).content_scripts[0].js) {
+    if (hooks && name === 'content.js') {
+      const content = fs.readFileSync(path.join(release, name), 'utf8')
+        .replace('  async function fillKorterPrice(', '  window.testKorterPrice = fillKorterPrice;\n  async function fillKorterPrice(')
+        .replace('  async function setImages(listing, filled, skipped, options', '  window.testKorterPhotos = setImages;\n  async function setImages(listing, filled, skipped, options');
+      await page.addScriptTag({ content });
+    } else await page.addScriptTag({ path: path.join(release, name) });
+  }
+}
+
+async function contextOf(browser) {
+  const context = await browser.newContext({ serviceWorkers: 'block' });
+  await context.route('**/*', route => route.abort());
+  await context.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: { readText: async () => '', writeText: async () => {} } }));
+  return context;
+}
+
+async function checkMyHome(browser, version, data, initialAmount, acceptsUsd = true, layout = {}) {
+  const context = await contextOf(browser);
+  try {
+    const page = await context.newPage();
+    const url = 'https://statements.myhome.ge/ka/statement/create';
+    const priceMarkup = layout.slider
+      ? '<div data-test-id="add-statement-price-inputs"><div><label for="total_price">სრული ფასი ' +
+        '<span id="symbol"></span><input id="total_price" data-test-id="add-statement-total-price" placeholder="სრული ფასი" inputmode="decimal"></label>' +
+        '<label for="square_price">კვ. ფასი <input id="square_price" placeholder="კვ. ფასი"></label>' +
+        '<div data-test-id="add-statement-currency-toggle"><div class="track">' +
+        '<div class="absolute" id="pill"></div><div class="choice" id="gel">₾</div><div class="choice" id="usd">$</div>' +
+        '</div></div></div></div>'
+      : '<div><label for="price">სრული ფასი</label><span id="symbol">₾</span><input id="price"></div><div><input placeholder="კვ. ფასი"></div>' +
+        '<div><button id="gel">₾</button><button id="usd">$</button></div>';
+    await page.route(url, route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+      '<!doctype html><meta charset="utf-8"><style>.picked{background:rgb(30,176,109);color:white}' +
+      '.track{position:relative;display:inline-flex;width:80px;height:32px}.choice{position:relative;width:40px;cursor:pointer;text-align:center}' +
+      '.text-white{color:white}#pill{position:absolute;width:40px;height:32px;border-radius:30px;background:#1eb06d;left:0;transition:left .2s ease-in-out}' +
+      '</style><main><section><h2>უძრავი ქონების ტიპი *</h2><button>ბინა</button></section>' +
+      '<section><h2>გარიგების ტიპი *</h2><button>იყიდება</button></section>' +
+      '<section>' + priceMarkup + '</section><textarea></textarea></main>' }));
+    await page.goto(url);
+    await page.evaluate(({ key, data, initialAmount, acceptsUsd, layout }) => {
+      localStorage.setItem(key, JSON.stringify(data));
+      const price = document.querySelector('#total_price, #price');
+      const symbol = document.querySelector('#symbol');
+      const usd = document.querySelector('#usd');
+      const gel = document.querySelector('#gel');
+      price.value = initialAmount;
+      window.switchValues = [];
+      const { selected, hidesPrefix, lockedPrefix, slider, misplaced } = layout;
+      const pill = document.querySelector('#pill');
+      const activeClass = slider ? 'text-white' : 'picked';
+      if (hidesPrefix) {
+        symbol.textContent = lockedPrefix || '';
+        price.addEventListener('input', () => {
+          symbol.textContent = lockedPrefix || (price.value ? (usd.classList.contains(activeClass) ? '$' : '₾') : '');
+        });
+      }
+      if (selected === 'USD' || selected === 'both') usd.classList.add(activeClass);
+      if (selected === 'GEL' || selected === 'both') gel.classList.add(activeClass);
+      if (pill && selected === 'USD' && !misplaced) {
+        pill.style.transition = 'none';
+        pill.style.left = '40px';
+        pill.getBoundingClientRect();
+        pill.style.transition = '';
+      }
+      usd.onclick = () => {
+        window.switchValues.push(price.value);
+        if (!acceptsUsd) return;
+        usd.classList.add(activeClass);
+        gel.classList.remove(activeClass);
+        if (pill) pill.style.left = '40px';
+        if (!hidesPrefix) symbol.textContent = '$';
+        if (price.value) price.value = String(Math.round(Number(price.value) / 2.59));
+      };
+    }, { key, data, initialAmount, acceptsUsd, layout });
+    await inject(page, version);
+    await page.locator('#mhla-fill').click();
+    await page.waitForFunction(() => document.querySelector('#mhla-status').textContent.startsWith('დასრულდა.'), null, { timeout: 10000 });
+    return await page.evaluate(() => ({
+      amount: document.querySelector('#total_price, #price').value,
+      unitPrice: document.querySelector('input[placeholder="კვ. ფასი"]').value,
+      currency: document.querySelector('#symbol').textContent,
+      switchValues: window.switchValues,
+      log: document.querySelector('#mhla-status').textContent
+    }));
+  } finally { await context.close(); }
+}
+
+async function checkKorter(browser, { drop = true, existing = false, version = '0.6.74' } = {}) {
+  const context = await contextOf(browser);
+  try {
+    const page = await context.newPage();
+    const url = 'https://korter.ge/property/create';
+    await page.route(url, route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+      '<!doctype html><meta charset="utf-8"><input id="area"><input id="decoy" type="file" multiple accept="video/*">' +
+      '<div data-numeric-input-wrapper="true"><input id="price" value="141155"><button id="gel" data-selected="true">GEL</button><button id="usd" data-selected="false">USD</button></div>' +
+      '<section><h2>ფოტო და ვიდეო</h2><input id="photos" type="file" multiple accept="image/*" hidden><div id="gallery">' +
+      (drop ? '<div id="tile"><p>დაამატეთ ან ჩააგდეთ სურათი აქ</p></div>' : '') + '</div></section>' }));
+    const imageResponse = { contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: pixel };
+    for (const url of photos) await page.route(url, route => route.fulfill(imageResponse));
+    await page.route('https://new-cdn.korter.ge/photo/**', route => route.fulfill(imageResponse));
+    await page.goto(url);
+    await inject(page, version, true);
+    const result = await page.evaluate(async ({ draft, photos, drop, existing }) => {
+      const price = document.querySelector('#price');
+      const usd = document.querySelector('#usd');
+      let beforeSwitch;
+      usd.onclick = () => {
+        beforeSwitch = price.value;
+        usd.dataset.selected = 'true';
+        document.querySelector('#gel').dataset.selected = 'false';
+        if (price.value) price.value = String(Math.round(Number(price.value) / 2.59));
+      };
+      const gallery = document.querySelector('#gallery');
+      function addPreview(file) {
+        const card = document.createElement('div');
+        card.dataset.isUploadError = 'false';
+        const image = document.createElement('img');
+        image.src = 'https://new-cdn.korter.ge/photo/' + file.name;
+        card.append(image);
+        gallery.append(card);
+      }
+      if (existing) addPreview({ name: 'existing.png' });
+      let drops = 0, changes = 0, decoyChanges = 0;
+      document.querySelector('#decoy').onchange = () => { decoyChanges++; };
+      document.querySelector('#photos').onchange = (e) => {
+        changes++;
+        if (!drop) Array.from(e.target.files).forEach(addPreview);
+      };
+      document.querySelector('#tile')?.addEventListener('drop', e => {
+        e.preventDefault();
+        drops++;
+        const files = Array.from(e.dataTransfer.files);
+        setTimeout(() => files.forEach(addPreview), 750);
+      });
+      const filled = [], skipped = [];
+      const amount = await window.testKorterPrice(draft, skipped);
+      await window.testKorterPhotos({ ...draft, images: photos }, filled, skipped);
+      return { amount, price: price.value, beforeSwitch, drops, changes, decoyChanges, filled, skipped, previews: gallery.querySelectorAll('img').length };
+    }, { draft, photos, drop, existing });
+    assert.deepEqual(result.amount, { currency: 'USD', amount: 54500 });
+    assert.equal(result.price, '54500');
+    assert.equal(result.beforeSwitch, '');
+    assert.equal(result.decoyChanges, 0);
+    assert.equal(result.drops, drop && !existing ? 1 : 0);
+    assert.equal(result.changes, !drop && !existing ? 1 : 0);
+    assert.equal(result.previews, existing ? 1 : 7);
+    if (!existing) assert(result.filled.includes('ფოტოები (7)'), JSON.stringify(result));
+    else assert.match(result.skipped.join(), /ფორმაში უკვე არის ფოტოები/u);
+  } finally { await context.close(); }
+}
+
+module.exports = { checkMyHome, checkKorter };
