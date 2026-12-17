@@ -1,5 +1,10 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.0.4 - Korter photo batches
+- Send up to five photos at a time. Verify each group before continuing, including when Korter replaces its file picker.
+- Allow delayed previews and report confirmed versus submitted counts. Stop on rejected or unexpected cards without replaying files.
+- Upgrading from 1.0.2 or earlier still requires Setup once for open-tab updates.
+
 ## 1.0.3 - Updates with open tabs
 - Run Setup once to upgrade from 1.0.2 or earlier. This adds the scripting permission to reconnect the assistant without refreshing a site.
 - Automatic updates wait for active assistant commands, not for users to close their listing tabs.

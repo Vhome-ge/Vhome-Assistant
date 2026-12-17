@@ -8,7 +8,6 @@ const path = require('node:path');
 const key = 'ssListingAssistantDraft';
 const draft = { source: 'vhome.ge', currency: 'GEL', priceGel: 141155, priceUsd: 54500 };
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64');
-const photos = Array.from({ length: 7 }, (_, n) => 'https://media.vhome.ge/vrgeorgia/properties/fixture-' + n + '.png');
 
 async function inject(page, version, hooks = false) {
   const release = path.resolve(__dirname, '../extension');
@@ -99,7 +98,9 @@ async function checkMyHome(browser, version, data, initialAmount, acceptsUsd = t
   } finally { await context.close(); }
 }
 
-async function checkKorter(browser, { drop = true, existing = false, version = '0.6.74' } = {}) {
+async function checkKorter(browser, { drop = true, existing = false, version = '0.6.74',
+  count = 7, delay = 0, batchLimit = Infinity, reject = 0, changeGallery = false } = {}) {
+  const photos = Array.from({length:count}, (_,i)=>'https://media.vhome.ge/vrgeorgia/properties/fixture-'+i+'.png');
   const context = await contextOf(browser);
   try {
     const page = await context.newPage();
@@ -114,7 +115,7 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
     await page.route('https://new-cdn.korter.ge/photo/**', route => route.fulfill(imageResponse));
     await page.goto(url);
     await inject(page, version, true);
-    const result = await page.evaluate(async ({ draft, photos, drop, existing }) => {
+    const result = await page.evaluate(async ({ draft, photos, drop, existing, delay, batchLimit, reject, changeGallery }) => {
       const price = document.querySelector('#price');
       const usd = document.querySelector('#usd');
       let beforeSwitch;
@@ -127,7 +128,7 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
       const gallery = document.querySelector('#gallery');
       function addPreview(file) {
         const card = document.createElement('div');
-        card.dataset.isUploadError = 'false';
+        card.dataset.isUploadError = String(parseInt(file.name,10) === reject);
         const image = document.createElement('img');
         image.src = 'https://new-cdn.korter.ge/photo/' + file.name;
         card.append(image);
@@ -136,30 +137,51 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
       if (existing) addPreview({ name: 'existing.png' });
       let drops = 0, changes = 0, decoyChanges = 0;
       document.querySelector('#decoy').onchange = () => { decoyChanges++; };
-      document.querySelector('#photos').onchange = (e) => {
+      const sent = [];
+      if (!drop) document.querySelector('#photos').accept='image/jpeg,.jpeg,.jpg,image/png,.png';
+      document.addEventListener('change', e => {
+        if (e.target.id !== 'photos') return;
         changes++;
-        if (!drop) Array.from(e.target.files).forEach(addPreview);
-      };
+        const files = Array.from(e.target.files);
+        sent.push(...files.map(f=>f.name));
+        if (!drop) {
+          e.target.replaceWith(e.target.cloneNode());
+          setTimeout(()=>{
+            files.slice(0,batchLimit).forEach(addPreview);
+            if(changeGallery) addPreview({name:'unexpected.png'});
+          }, changes===1 ? delay : 50);
+        }
+      });
       document.querySelector('#tile')?.addEventListener('drop', e => {
         e.preventDefault();
         drops++;
         const files = Array.from(e.dataTransfer.files);
+        sent.push(...files.map(f=>f.name));
         setTimeout(() => files.forEach(addPreview), 750);
       });
       const filled = [], skipped = [];
       const amount = await window.testKorterPrice(draft, skipped);
-      await window.testKorterPhotos({ ...draft, images: photos }, filled, skipped);
-      return { amount, price: price.value, beforeSwitch, drops, changes, decoyChanges, filled, skipped, previews: gallery.querySelectorAll('img').length };
-    }, { draft, photos, drop, existing });
+      await window.testKorterPhotos({ ...draft, images: photos }, filled, skipped, {max:30});
+      return { amount, price: price.value, beforeSwitch, drops, changes, decoyChanges, filled, skipped, sent, previews: gallery.querySelectorAll('img').length };
+    }, { draft, photos, drop, existing, delay, batchLimit, reject, changeGallery });
     assert.deepEqual(result.amount, { currency: 'USD', amount: 54500 });
     assert.equal(result.price, '54500');
     assert.equal(result.beforeSwitch, '');
     assert.equal(result.decoyChanges, 0);
-    assert.equal(result.drops, drop && !existing ? 1 : 0);
-    assert.equal(result.changes, !drop && !existing ? 1 : 0);
-    assert.equal(result.previews, existing ? 1 : 7);
-    if (!existing) assert(result.filled.includes('ფოტოები (7)'), JSON.stringify(result));
-    else assert.match(result.skipped.join(), /ფორმაში უკვე არის ფოტოები/u);
+    assert.equal(drop ? result.changes : result.drops, 0);
+    if (existing) {
+      assert.equal(result.sent.length,0);
+      assert.equal(result.previews,1);
+      assert.match(result.skipped.join(), /ფორმაში უკვე არის ფოტოები/u);
+    } else if (reject || changeGallery) {
+      assert.equal(result.changes,1);
+      assert.equal(result.filled.length,0);
+      assert.match(result.skipped.join(),reject ? /უარყო/ : /ზედმეტი/);
+    } else {
+      assert(result.filled.includes('ფოტოები ('+count+')'), JSON.stringify(result));
+      assert.equal(result.previews,count);
+      assert.deepEqual(result.sent,photos.map((_,i)=>String(i+1).padStart(2,'0')+'.png'));
+    }
   } finally { await context.close(); }
 }
 

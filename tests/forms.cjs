@@ -129,6 +129,11 @@ async function run() {
       assert.deepEqual([state.currency,state.amount,state.unitPrice],['$','54500','']);
     });
     for (const existing of [false,true]) await test('Korter gallery '+(existing?'preserved':'7 photos'),()=>checkKorter(browser,{version,existing,drop:false}));
+    await test('Korter slow first preview, remounted picker, 16 photos',()=>checkKorter(browser,{version,drop:false,count:16,delay:9000,batchLimit:5}));
+    await test('Korter 26 photos, no duplicate or reordered files',()=>checkKorter(browser,{version,drop:false,count:26,batchLimit:5}));
+    await test('Korter drop-only gallery',()=>checkKorter(browser,{version,drop:true}));
+    await test('Korter stops on rejected photo',()=>checkKorter(browser,{version,drop:false,reject:2}));
+    await test('Korter stops on competing gallery edit',()=>checkKorter(browser,{version,drop:false,changeGallery:true}));
     await test('Korter hidden warnings and selected cover',()=>fixture(browser,'https://korter.ge/property/create',
       '<div style="opacity:0"><span>ფოტო კოლაჟია</span></div><div id="gallery">'+
       [1,2].map(i=>'<div data-is-upload-error="false"><img src="https://storage.googleapis.com/test/'+i+'.jpg"><div aria-roledescription="sortable" style="width:120px;height:90px"></div>'+(i===1?'<span id="warn">მთავარ ფოტოზე თავად ბინა უნდა ჩანდეს.</span>':'')+'</div>').join('')+'</div>',async p=>{
