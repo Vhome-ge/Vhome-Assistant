@@ -48,6 +48,6 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $version = $tag.Substring(1)
           $assets = @("dist/Vhome-Assistant-$version.zip", 'dist/Vhome-Assistant-Setup.exe', 'dist/assistant.json', 'dist/SHA256SUMS', 'CHANGELOG.md')
-          $flags = if ($version.StartsWith('0.')) { @('--prerelease','--latest=false') } else { @('--latest') }
+          [string[]]$flags = if ($version.StartsWith('0.')) { @('--prerelease','--latest=false') } else { '--latest' }
           gh release create $tag @assets --title "Vhome-Assistant-$version | Virtual Home" --notes-file CHANGELOG.md --verify-tag @flags
           if ($LASTEXITCODE) { throw 'GitHub release failed.' }

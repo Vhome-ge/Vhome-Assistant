@@ -1,5 +1,8 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.0.1 - Stable Windows release
+- Correct Windows argument handling for the stable GitHub release. The 1.0.0 tag built successfully but was not published by the release job.
+
 ## 1.0.0 - Virtual Home for Windows
 - Download Vhome-Assistant-Setup.exe for the initial install or repair. Review the browsers and choose Install.
 - Signed extension updates check at startup and every six hours. Close supported listing tabs to apply pending updates.
