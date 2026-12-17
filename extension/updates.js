@@ -12,12 +12,12 @@
 
   async function display(state, version = '') {
     const updateStatus = { state, version, checked: Date.now() };
-    await local.set({ updateStatus });
     if (['error', 'pending'].includes(state) && (await local.get('autoUpdate')).autoUpdate !== false) {
       await chrome.alarms.create(retry, { delayInMinutes: state === 'pending' ? 1 : 30 });
     } else {
       await chrome.alarms.clear(retry);
     }
+    await local.set({ updateStatus });
     const waiting = ['available', 'pending', 'setup'].includes(state);
     await chrome.action.setBadgeText({ text: waiting ? '↑' : state === 'error' ? '!' : '' });
     const name = chrome.runtime.getManifest().name;

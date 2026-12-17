@@ -25,17 +25,34 @@ function show(result) {
   })[result?.state] || 'განახლება ჯერ არ შემოწმებულა.';
 }
 
-chrome.storage.local.get(['autoUpdate','updateStatus']).then(data => {
+const schedule = document.querySelector('#schedule');
+const formatTime = new Intl.DateTimeFormat('ka-GE', { dateStyle:'short', timeStyle:'short' });
+async function refresh() {
+  const [data, alarms] = await Promise.all([
+    chrome.storage.local.get(['autoUpdate','updateStatus']), chrome.alarms.getAll()
+  ]);
   auto.checked = data.autoUpdate !== false;
   show(data.updateStatus);
+  const last = data.updateStatus?.checked;
+  const next = alarms.filter(a=>['assistant.updates','assistant.updates.retry'].includes(a.name))
+    .sort((a,b)=>a.scheduledTime-b.scheduledTime)[0];
+  const rows = [last ? 'ბოლო შემოწმება: ' + formatTime.format(last) : 'ჯერ არ შემოწმებულა'];
+  if (auto.checked) rows.push(next ? 'შემდეგი შემოწმება: ' + formatTime.format(next.scheduledTime) : 'შემოწმება არ არის დაგეგმილი');
+  schedule.textContent = rows.join('\n');
+}
+refresh();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && (changes.autoUpdate || changes.updateStatus)) refresh();
 });
 auto.onchange = async () => {
-  if (!await chrome.runtime.sendMessage({ type: 'assistant.auto', enabled: auto.checked })) auto.checked = !auto.checked;
+  auto.disabled = true;
+  try { await chrome.runtime.sendMessage({ type: 'assistant.auto', enabled: auto.checked }); }
+  finally { auto.disabled = false; await refresh(); }
 };
 check.onclick = async () => {
   check.disabled = true;
   statusText.textContent = 'მოწმდება…';
-  try { show(await chrome.runtime.sendMessage({ type: 'assistant.update' })); }
+  try { await chrome.runtime.sendMessage({ type: 'assistant.update' }); await refresh(); }
   catch { show({ state: 'error' }); }
   finally { check.disabled = false; }
 };

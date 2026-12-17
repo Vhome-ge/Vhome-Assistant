@@ -35,7 +35,11 @@ namespace AssistantSetup {
                 var data = input.ReadBytes(size);
                 if (data.Length != size) return 1;
                 var request = Json.Deserialize<Request>(Utf8.GetString(data));
+#if ISOLATED_UPDATE_TEST
+                string root = AppDomain.CurrentDomain.BaseDirectory;
+#else
                 string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Assistant");
+#endif
                 result = Run(root, request, Download, Channel.Repository, Channel.PublicKey);
             } catch (InvalidDataException ex) {
                 result = new { state = ex.Message == "Manifest change: run Setup." ? "setup" : "error" };

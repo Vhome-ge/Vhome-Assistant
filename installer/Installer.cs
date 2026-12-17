@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Virtual Home (Vhome.ge)")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 Virtual Home (Vhome.ge)")]
 [assembly: AssemblyProduct("Vhome-Assistant")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 namespace AssistantSetup {
     internal sealed class BrowserInfo {
@@ -151,6 +151,23 @@ namespace AssistantSetup {
 
         internal static string InstallFiles() {
             return ExtensionFiles.Install(Root, Payload(), Version, false);
+        }
+
+        internal static bool CanUpdateFiles(string existing, byte[] proposed) {
+            var old = Json.Deserialize<Dictionary<string,object>>(existing);
+            System.Version current;
+            return old.ContainsKey("version") && old.ContainsKey("name") &&
+                System.Version.TryParse(Convert.ToString(old["version"]), out current) &&
+                Convert.ToString(old["name"]) == ExtensionFiles.Prefix + current &&
+                current < new System.Version(Version) &&
+                ExtensionFiles.Policy(existing) == ExtensionFiles.Policy(Encoding.UTF8.GetString(proposed));
+        }
+
+        internal static bool OfferBackgroundUpdate(string root) {
+            try {
+                var file = Path.Combine(root, "extension", "manifest.json");
+                return File.Exists(file) && CanUpdateFiles(File.ReadAllText(file), ValidatePayload(Payload())["manifest.json"]);
+            } catch (Exception) { return false; }
         }
 
         internal static void RegisterUpdater(BrowserInfo browser, string id) {
@@ -293,6 +310,17 @@ namespace AssistantSetup {
         private static string SelfTest() {
             var checks = new List<string>();
             var files = ValidatePayload(Payload());
+            var proposed = files["manifest.json"];
+            var previous = Json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(proposed));
+            previous["version"] = "0.0.1";
+            previous["name"] = ExtensionFiles.Prefix + "0.0.1";
+            if (!CanUpdateFiles(Json.Serialize(previous), proposed) || CanUpdateFiles(Encoding.UTF8.GetString(proposed), proposed))
+                throw new Exception("Invalid background update version check.");
+            previous["permissions"] = new[] { "storage" };
+            if (CanUpdateFiles(Json.Serialize(previous), proposed)) throw new Exception("Permission change offered in background.");
+            checks.Add("PASS background update only offered for older compatible files");
+            SetupForm.TestFileUpdate();
+            checks.Add("PASS isolated files-only update, backup, Finish, no browser installation");
             checks.Add("PASS embedded payload: required files, manifest name/version");
             if (Within(Path.Combine(Root, "..", "other"), Root)) throw new Exception("Traversal guard failed.");
             if (!Within(Target, Root)) throw new Exception("Expected install folder was rejected.");
@@ -407,6 +435,7 @@ namespace AssistantSetup {
         private readonly FlowLayoutPanel browsers = new FlowLayoutPanel();
         internal readonly List<CheckBox> BrowserBoxes = new List<CheckBox>();
         private readonly Button install = new Button();
+        private readonly Button updateFiles = new Button();
         private readonly Button close = new Button();
         private readonly TextBox log = new TextBox();
         private readonly Label status = new Label();
@@ -414,7 +443,10 @@ namespace AssistantSetup {
         private readonly NotifyIcon notification = new NotifyIcon();
         private bool busy;
         private volatile bool cancelRequested;
-        internal SetupForm() {
+        private readonly string updateRoot;
+        internal SetupForm() : this(Program.Root) {}
+        private SetupForm(string root) {
+            updateRoot = root;
             Text = Program.ExtensionName + " - Setup " + Program.SetupVersion;
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(700, 550);
@@ -456,11 +488,50 @@ namespace AssistantSetup {
             close.Text = "Close"; close.SetBounds(574, 495, 100, 33); close.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
             install.Click += StartInstall; close.Click += delegate { if (busy) { cancelRequested = true; Write("Canceling"); } else Close(); };
             FormClosing += delegate(object sender, FormClosingEventArgs e) { if (busy) { cancelRequested = true; e.Cancel = true; } };
-            Controls.AddRange(new Control[] { title, browserLabel, browsers, folderLabel, folder, status, progress, log, install, close });
-            AcceptButton = install; CancelButton = close;
+            updateFiles.SetBounds(24, 495, 200, 33);
+            updateFiles.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            updateFiles.Text = "Background update";
+            bool offer = Program.OfferBackgroundUpdate(updateRoot);
+            updateFiles.Visible = offer;
+            updateFiles.Click += StartBackgroundUpdate;
+            Controls.AddRange(new Control[] { title, browserLabel, browsers, folderLabel, folder, status, progress, log, install, close, updateFiles });
+            if (offer) {
+                updateFiles.BackColor = Color.FromArgb(22, 135, 73);
+                updateFiles.ForeColor = Color.White;
+                updateFiles.FlatStyle = FlatStyle.Flat;
+                status.Text = "Background update leaves browsers untouched. Choose Install only to add or repair selected browsers; browser windows will appear.";
+                log.Text = "Background update: update shared files for all existing installations without opening browsers. No new browsers will be installed." +
+                    Environment.NewLine + "Install: add or repair the selected browsers using visible browser windows." + Environment.NewLine;
+            }
+            AcceptButton = offer ? updateFiles : install; CancelButton = close;
+            if (offer) ActiveControl = updateFiles;
             UpdateInstallState();
         }
         internal bool InstallEnabled { get { return install.Enabled; } }
+        internal static void TestFileUpdate() {
+            string root = Path.Combine(Path.GetTempPath(), "VhomeTest-" + Guid.NewGuid().ToString("N"));
+            var dir = Directory.CreateDirectory(Path.Combine(root, "extension"));
+            var file = Path.Combine(dir.FullName, "manifest.json");
+            var data = Program.Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(Program.ValidatePayload(Program.Payload())["manifest.json"]));
+            data["version"] = "0.0.1";
+            data["name"] = ExtensionFiles.Prefix + "0.0.1";
+            File.WriteAllText(file, Program.Json.Serialize(data));
+            using (var form = new SetupForm(root)) {
+                if (form.AcceptButton != form.updateFiles) throw new Exception("Files-only update not offered.");
+                var handle = form.Handle;
+                form.StartBackgroundUpdate(form.updateFiles, EventArgs.Empty);
+                var clock = Stopwatch.StartNew();
+                while (form.busy && clock.ElapsedMilliseconds < 15000) {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+                if (form.busy || form.progress.Value != 100 || form.close.Text != "Finish" || form.AcceptButton != form.close ||
+                    Program.OfferBackgroundUpdate(root) || !File.ReadAllText(file).Contains(Program.ExtensionName) ||
+                    Directory.GetDirectories(Path.Combine(root, "backups")).Length != 1)
+                    throw new Exception("Background update failed: " + form.status.Text);
+            }
+            if (Program.Within(root, Path.GetTempPath()) && Path.GetFileName(root).StartsWith("VhomeTest-")) Directory.Delete(root, true);
+        }
         internal List<BrowserInfo> SelectedBrowsers() { return BrowserBoxes.Where(c => c.Checked && ((BrowserInfo)c.Tag).Supported).Select(c => (BrowserInfo)c.Tag).ToList(); }
         internal static bool AllVerified(int selected, int verified, bool canceled) { return selected > 0 && verified == selected && !canceled; }
         internal static void TestCompletion() {
@@ -542,9 +613,43 @@ namespace AssistantSetup {
                 return MessageBox.Show(this, "Opera Air is not exposing its extension controls. Save any unfinished work before continuing.\r\n\r\nRestart Opera Air to continue installation? Existing tabs will be requested for restoration, but unsaved form input is not guaranteed to survive. No browser will be force-closed.", "Restart Opera Air", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
             }));
         }
+        // Files only: no profile automation, permission changes or helper registration.
+        private void StartBackgroundUpdate(object sender, EventArgs args) {
+            if (busy) return;
+            busy = true;
+            browsers.Enabled = updateFiles.Enabled = close.Enabled = false;
+            UpdateInstallState();
+            progress.Style = ProgressBarStyle.Marquee;
+            Write("Updating shared extension files");
+            WindowState = FormWindowState.Minimized;
+            var thread = new Thread(delegate() {
+                string error = null;
+                try {
+                    ExtensionFiles.Install(updateRoot, Program.Payload(), Program.Version, true);
+                } catch (Exception ex) { error = ex.Message; }
+                Invoke(new Action(delegate {
+                    busy = false;
+                    bool success = error == null;
+                    progress.Style = ProgressBarStyle.Blocks;
+                    progress.Value = success ? 100 : 0;
+                    browsers.Enabled = install.Visible = !success;
+                    updateFiles.Visible = false;
+                    close.Enabled = true;
+                    close.Text = "Finish";
+                    AcceptButton = close;
+                    UpdateInstallState();
+                    Write(success ? "Files updated to " + Program.Version + ". Existing browsers load them at their next update check or restart."
+                        : "Background update failed: " + error);
+                    if (updateRoot == Program.Root) ShowResultWindow();
+                }));
+            });
+            thread.IsBackground = true;
+            thread.Start();
+        }
         private void StartInstall(object sender, EventArgs args) {
             var selected = SelectedBrowsers();
             if (selected.Count == 0) { Write("No browsers selected"); return; }
+            updateFiles.Visible = false;
             busy = true; cancelRequested = false; UpdateInstallState(); close.Text = "Cancel"; browsers.Enabled = false; progress.Style = ProgressBarStyle.Marquee;
             AcceptButton = null;
             status.ForeColor = ForeColor;

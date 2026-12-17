@@ -11,6 +11,8 @@ Vhome-Assistant helps transfer real-estate listing drafts between Vhome, SS.ge, 
 2. Open Setup, review the selected browsers, and click **Install**. Save unfinished work first. Setup minimizes while working. Browser windows and the Windows folder picker still need focus; avoid typing until Setup returns. Check the verified count before choosing **Finish**. For partial results, **Retry** runs only the browsers still checked.
 3. The assistant attaches to open listing tabs without reloading their pages. Use the toolbar popup to check the version and control automatic updates.
 
+For an existing installation, automatic updates normally need no Setup. Opening a newer compatible Setup offers **Background update** by default. This updates the shared files for all existing installations, without opening browser windows. Finish confirms the file update only. Browsers load the files at their next enabled update check or restart. **Install** still uses visible browser windows to add or repair the selected browsers.
+
 This is an unpacked developer-mode installation, not a browser-store release. The target is Windows 10/11 with .NET Framework 4.8, on supported Chromium browsers. Setup detects Chrome, Edge, Brave and Opera variants. Edge is off by default. Browser rules, enterprise policy, language, Windows security prompts or changes to browser controls can prevent automated installation. Do not disable Windows security. There is no guarantee of unattended installation. The ZIP alone does not register the helper.
 
 **Repair:** run the current Setup again with the affected browsers selected. **Remove:** use the popup's uninstall control and confirm in each browser, or remove the extension through that browser's extensions page. Removing the browser extension does not delete the shared helper, files, backups or logs.
@@ -45,6 +47,8 @@ pwsh -File installer/Build.ps1
 ```
 
 The Chrome tests intercept pages with local fixtures. The Windows tests use a separate temporary signing identity and installation directory. No listing is published. Building Setup uses the existing public channel file and does not require a private key.
+
+Optional live upgrade test: after building, run `pwsh -File tests/live-update.ps1 -From 1.0.3 -To 1.0.4`, substituting the latest public version for the target. Requires the approved older ZIP in dist, both approvals, matching permissions, Chrome for Testing and network access. It registers a temporary per-user Chrome native host for a disposable extension ID, waits for the real two-minute alarm and checks four open fixture forms, the installed version and the backup. It removes the test host and directory on exit.
 
 ## Publish an official version
 

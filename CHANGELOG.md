@@ -1,5 +1,10 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.0.5 - Background updates and check times
+- Setup 1.1.2 offers Background update for compatible existing files. First installs, browser repairs and permission changes still require the visible Install flow.
+- Show the last check and next scheduled check or retry in the toolbar popup.
+- Add a Windows integration test for the real scheduled update from a public GitHub release.
+
 ## 1.0.4 - Korter photo batches
 - Send up to five photos at a time. Verify each group before continuing, including when Korter replaces its file picker.
 - Allow delayed previews and report confirmed versus submitted counts. Stop on rejected or unexpected cards without replaying files.

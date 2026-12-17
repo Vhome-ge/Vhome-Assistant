@@ -7,13 +7,14 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 async function run() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vhome-open-tabs-'));
+  const [liveDir, expectedId, from, to] = process.argv.slice(2);
+  const dir = liveDir || fs.mkdtempSync(path.join(os.tmpdir(), 'vhome-open-tabs-'));
   let context;
   try {
-    fs.cpSync(path.resolve(__dirname, '../extension'), dir, { recursive: true });
+    if (!liveDir) fs.cpSync(path.resolve(__dirname, '../extension'), dir, { recursive: true });
     const file = path.join(dir, 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const next = '9.9.9';
+    const next = to || '9.9.9';
     context = await chromium.launchPersistentContext('', {
       channel: 'chromium', headless: true, ignoreDefaultArgs: ['--disable-extensions'],
       args: ['--load-extension=' + dir]
@@ -37,14 +38,28 @@ async function run() {
       await page.evaluate(() => { window.originalForm = document.querySelector('textarea'); });
       tabs.push({page, panel, url});
     }
-    // Stand in for the native helper's file swap, leaving browser reload and
-    // script injection real. Do not touch the user's installed files or host.
-    fs.writeFileSync(file, JSON.stringify({...manifest, version:next, name:'Vhome-Assistant-'+next}));
-    await worker.evaluate(version => {
-      chrome.runtime.sendNativeMessage = async () => ({state:'reload', version});
-    }, next);
-    await settings.goto(worker.url().replace('background.js','popup.html'));
-    await settings.locator('#check').click();
+    if (liveDir) {
+      assert.equal(manifest.version, from);
+      assert.equal(new URL(worker.url()).hostname, expectedId);
+      const alarm = await worker.evaluate(() => chrome.alarms.get('assistant.updates'));
+      assert.equal(alarm.periodInMinutes, 360);
+      console.log('Waiting for automatic check in seconds:', Math.round((alarm.scheduledTime-Date.now())/1000));
+      context.setDefaultTimeout(190000);
+    } else {
+      fs.writeFileSync(file, JSON.stringify({...manifest, version:next, name:'Vhome-Assistant-'+next}));
+      await worker.evaluate(version => {
+        chrome.runtime.sendNativeMessage = async () => ({state:'reload', version});
+      }, next);
+      await settings.goto(worker.url().replace('background.js','popup.html'));
+      const schedule = settings.locator('#schedule');
+      await schedule.filter({hasText:'შემდეგი შემოწმება'}).waitFor();
+      await settings.locator('#auto').uncheck();
+      await schedule.filter({hasText:'შემდეგი შემოწმება'}).waitFor({state:'hidden'});
+      await settings.locator('#auto').check();
+      await schedule.filter({hasText:'შემდეგი შემოწმება'}).waitFor();
+      console.log('PASS popup reflects the actual alarm and opt-out');
+      await settings.locator('#check').click();
+    }
     for (const {page,panel,url} of tabs) {
       await panel.locator('strong').filter({hasText:next}).waitFor();
       assert.equal(await panel.count(), 1);
@@ -59,7 +74,7 @@ async function run() {
     }
   } finally {
     await context?.close();
-    fs.rmSync(dir, {recursive:true, force:true});
+    if (!liveDir) fs.rmSync(dir, {recursive:true, force:true});
   }
 }
 run().catch(err => { console.error(err); process.exitCode = 1; });
