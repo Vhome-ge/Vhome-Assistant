@@ -1,0 +1,11 @@
+{
+  "name": "vhome-assistant",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/browser-updates.cjs && node tests/forms.cjs",
+    "test:windows": "pwsh -NoProfile -File tests/updates.ps1"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}
