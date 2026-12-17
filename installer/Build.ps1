@@ -1,0 +1,66 @@
+param([string]$ChannelFile = (Join-Path $PSScriptRoot '..\release\channel.json'), [string]$OutputDirectory)
+$ErrorActionPreference = 'Stop'
+$workspace = Split-Path $PSScriptRoot -Parent
+$release = Join-Path $workspace 'extension'
+$dist = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $workspace 'dist' }
+$build = if ($OutputDirectory) { Join-Path $dist 'build' } else { Join-Path $workspace 'build' }
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $release 'manifest.json') | ConvertFrom-Json
+$version = $manifest.version
+if ($version -cnotmatch '^(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}\z' -or
+    ($version.Split('.') | Where-Object { [int]$_ -gt 65535 }) -or $version -eq '0.0.0' -or
+    $manifest.name -cne "Vhome-Assistant-$version") { throw 'Invalid manifest version/name.' }
+$channel = Get-Content -LiteralPath $ChannelFile -Raw | ConvertFrom-Json
+$repo = $channel.repository
+if ($repo -eq 'test-only/assistant-fixture' -and (!$OutputDirectory -or
+    [IO.Path]::GetFullPath($dist).TrimEnd('\') -eq [IO.Path]::GetFullPath((Join-Path $workspace 'dist')))) {
+    throw 'Test channels require an isolated output directory.'
+}
+if ($repo -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}$') { throw 'Set a valid GitHub OWNER/REPO.' }
+$key = [Convert]::FromBase64String($channel.publicKey)
+if ($key[0] -ne 6) { throw 'Expected a PUBLICKEYBLOB only.' }
+$rsa = [Security.Cryptography.RSACryptoServiceProvider]::new([Security.Cryptography.CspParameters]::new(24))
+try {
+    $rsa.PersistKeyInCsp = $false
+    $rsa.ImportCspBlob($key)
+    if (!$rsa.PublicOnly -or $rsa.KeySize -lt 3072) { throw 'Invalid RSA public key.' }
+} finally { $rsa.Dispose() }
+$public = [Convert]::ToBase64String($key)
+$setup = '1.0.24'
+$output = Join-Path $dist "$($manifest.name)-Setup-$setup.exe"
+$runtime = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$files = @('manifest.json', 'background.js', 'content.js', 'vhome-adapter.js', 'address-db.js', 'korter-address-db.js', 'updates.js', 'popup.html', 'popup.js')
+New-Item -ItemType Directory -Path $build,$dist -Force | Out-Null
+$payload = Join-Path $dist "$($manifest.name).zip"
+Compress-Archive -LiteralPath @($files | ForEach-Object { Join-Path $release $_ }) -DestinationPath $payload -Force -CompressionLevel Optimal
+$channelCode = Join-Path $build 'Channel.cs'
+@"
+namespace AssistantSetup {
+    internal static class Channel {
+        internal const string Repository = "$repo";
+        internal const string PublicKey = "$public";
+        internal const string Version = "$version";
+        internal const string SetupVersion = "$setup";
+    }
+}
+"@ | Set-Content -Encoding ascii -LiteralPath $channelCode
+$shared = @(
+    '/nologo', '/platform:anycpu', '/optimize+', '/reference:System.Web.Extensions.dll',
+    '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll'
+)
+$sources = @($channelCode, (Join-Path $PSScriptRoot 'ExtensionFiles.cs'))
+$helper = Join-Path $build 'AssistantUpdates.exe'
+& (Join-Path $runtime 'csc.exe') @shared '/target:exe' "/out:$helper" @sources (Join-Path $PSScriptRoot 'UpdateHost.cs')
+if ($LASTEXITCODE -ne 0) { throw 'Update host compilation failed.' }
+$arguments = @(
+    '/target:winexe', "/resource:$helper,Assistant.Updates.exe",
+    "/out:$output", "/resource:$payload,Assistant.payload.zip",
+    '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Drawing.dll', '/reference:Accessibility.dll',
+    '/reference:System.Windows.Forms.dll',
+    "/reference:$(Join-Path $runtime 'WPF\WindowsBase.dll')",
+    "/reference:$(Join-Path $runtime 'WPF\UIAutomationClient.dll')",
+    "/reference:$(Join-Path $runtime 'WPF\UIAutomationTypes.dll')",
+    (Join-Path $PSScriptRoot 'Installer.cs')
+)
+& (Join-Path $runtime 'csc.exe') @shared @arguments @sources
+if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+Get-Item -LiteralPath $output | Select-Object FullName, Length
