@@ -27,13 +27,32 @@ try {
     if (!$rsa.PublicOnly -or $rsa.KeySize -lt 3072) { throw 'Invalid RSA public key.' }
 } finally { $rsa.Dispose() }
 $public = [Convert]::ToBase64String($key)
-$setup = '1.0.24'
+$setup = '1.1.0'
 $output = Join-Path $dist "$($manifest.name)-Setup-$setup.exe"
 $runtime = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-$files = @('manifest.json', 'background.js', 'content.js', 'vhome-adapter.js', 'address-db.js', 'korter-address-db.js', 'updates.js', 'popup.html', 'popup.js')
+if (!(Test-Path -LiteralPath $runtime)) { $runtime = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
+$files = @('manifest.json', 'background.js', 'content.js', 'vhome-adapter.js', 'address-db.js', 'korter-address-db.js', 'updates.js', 'popup.html', 'popup.js', 'vhome.png', 'LICENSE', 'NOTICE.txt')
 New-Item -ItemType Directory -Path $build,$dist -Force | Out-Null
 $payload = Join-Path $dist "$($manifest.name).zip"
-Compress-Archive -LiteralPath @($files | ForEach-Object { Join-Path $release $_ }) -DestinationPath $payload -Force -CompressionLevel Optimal
+# Keep the signed bytes independent of checkout timestamps and Windows line endings.
+$stream = [IO.File]::Create($payload)
+try {
+    $archive = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($name in $files) {
+            $folder = if ($name -in 'LICENSE','NOTICE.txt') { $workspace } else { $release }
+            $source = Join-Path $folder $name
+            $bytes = if ($name -eq 'vhome.png') { ,([IO.File]::ReadAllBytes($source)) } else {
+                ,([Text.Encoding]::UTF8.GetBytes([IO.File]::ReadAllText($source).Replace([string][char]13 + [char]10, [string][char]10)))
+            }
+            $entry = $archive.CreateEntry($name, [IO.Compression.CompressionLevel]::NoCompression)
+            $entry.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
+            $entry.ExternalAttributes = 0
+            $item = $entry.Open()
+            try { $item.Write($bytes,0,$bytes.Length) } finally { $item.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+} finally { $stream.Dispose() }
 $channelCode = Join-Path $build 'Channel.cs'
 @"
 namespace AssistantSetup {
@@ -54,7 +73,7 @@ $helper = Join-Path $build 'AssistantUpdates.exe'
 & (Join-Path $runtime 'csc.exe') @shared '/target:exe' "/out:$helper" @sources (Join-Path $PSScriptRoot 'UpdateHost.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Update host compilation failed.' }
 $arguments = @(
-    '/target:winexe', "/resource:$helper,Assistant.Updates.exe",
+    '/target:winexe', "/resource:$helper,Assistant.Updates.exe", "/win32icon:$(Join-Path $PSScriptRoot 'vhome.ico')",
     "/out:$output", "/resource:$payload,Assistant.payload.zip",
     '/reference:System.dll', '/reference:System.Core.dll', '/reference:System.Drawing.dll', '/reference:Accessibility.dll',
     '/reference:System.Windows.Forms.dll',
@@ -65,4 +84,5 @@ $arguments = @(
 )
 & (Join-Path $runtime 'csc.exe') @shared @arguments @sources
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
+Copy-Item -LiteralPath $output -Destination (Join-Path $dist 'Vhome-Assistant-Setup.exe') -Force
 Get-Item -LiteralPath $output | Select-Object FullName, Length

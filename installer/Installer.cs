@@ -19,8 +19,11 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Vhome-Assistant Setup")]
-[assembly: AssemblyVersion("1.0.24.0")]
-[assembly: AssemblyFileVersion("1.0.24.0")]
+[assembly: AssemblyCompany("Virtual Home (Vhome.ge)")]
+[assembly: AssemblyCopyright("Copyright (C) 2026 Virtual Home (Vhome.ge)")]
+[assembly: AssemblyProduct("Vhome-Assistant")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace AssistantSetup {
     internal sealed class BrowserInfo {
@@ -166,7 +169,8 @@ namespace AssistantSetup {
                 name = name, description = "Vhome-Assistant signed extension updates", path = exe,
                 type = "stdio", allowed_origins = new[] { "chrome-extension://" + id + "/" }
             }), new UTF8Encoding(false));
-            string vendor = browser.Process == "msedge" ? @"Microsoft\Edge" : @"Google\Chrome";
+            string vendor = browser.Process == "msedge" ? @"Microsoft\Edge" :
+                browser.Process == "brave" ? @"BraveSoftware\Brave-Browser" : @"Google\Chrome";
             using (var key = Registry.CurrentUser.CreateSubKey(@"Software\" + vendor + @"\NativeMessagingHosts\" + name))
                 key.SetValue("", manifest, RegistryValueKind.String);
         }
@@ -408,7 +412,11 @@ namespace AssistantSetup {
             MinimumSize = new Size(650, 530);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.White;
-            var title = new Label { Text = Program.ExtensionName, Font = new Font("Segoe UI", 16, FontStyle.Bold), Left = 24, Top = 20, Width = 560, Height = 35 };
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            var logo = new PictureBox { Image = Icon.ToBitmap(), SizeMode = PictureBoxSizeMode.Zoom, Left = 24, Top = 14, Width = 44, Height = 44 };
+            var title = new Label { Text = Program.ExtensionName, Font = new Font("Segoe UI", 16, FontStyle.Bold), Left = 80, Top = 9, Width = 590, Height = 32 };
+            var credit = new Label { Text = "Virtual Home  |  Vhome.ge  |  GPL-3.0-only", Left = 82, Top = 41, Width = 550, Height = 22, ForeColor = Color.FromArgb(18,112,65) };
+            Controls.AddRange(new Control[] {logo, credit});
             var browserLabel = new Label { Text = "Browsers", Left = 24, Top = 75, Width = 90 };
             browsers.SetBounds(125, 69, 548, 145); browsers.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             browsers.FlowDirection = FlowDirection.TopDown; browsers.WrapContents = false; browsers.AutoScroll = true;
@@ -419,7 +427,7 @@ namespace AssistantSetup {
             }
             var folderLabel = new Label { Text = "Folder", Left = 24, Top = 232, Width = 90 };
             var folder = new TextBox { Text = Program.Target, ReadOnly = true, Left = 125, Top = 227, Width = 548, BackColor = Color.FromArgb(248, 249, 250), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            status.SetBounds(24, 268, 649, 25); status.Text = "Includes signed automatic updates. Manage updates in the extension."; status.AutoEllipsis = true;
+            status.SetBounds(24, 268, 649, 25); status.Text = "Install enables developer mode and signed automatic updates. Run again to repair."; status.AutoEllipsis = true;
             progress.SetBounds(24, 300, 649, 5); progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             log.SetBounds(24, 321, 649, 151); log.Multiline = true; log.ReadOnly = true; log.AccessibleName = "Installation log"; log.ScrollBars = ScrollBars.Vertical; log.BackColor = Color.FromArgb(248, 249, 250); log.BorderStyle = BorderStyle.FixedSingle; log.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             install.Text = "Install"; install.SetBounds(464, 495, 100, 33); install.Anchor = AnchorStyles.Bottom | AnchorStyles.Right; install.BackColor = Color.FromArgb(22, 135, 73); install.ForeColor = Color.White; install.FlatStyle = FlatStyle.Flat;

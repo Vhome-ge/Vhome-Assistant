@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 const auto = document.querySelector('#auto');
 const check = document.querySelector('#check');
+const remove = document.querySelector('#remove');
+if (chrome.management?.uninstallSelf) {
+  remove.hidden = false;
+  remove.onclick = () => chrome.management.uninstallSelf({showConfirmDialog:true}, () => {
+    if (chrome.runtime.lastError) statusText.textContent = 'წაშლა გაუქმდა ან ბრაუზერმა არ დაუშვა.';
+  });
+}
 const statusText = document.querySelector('#status');
 document.querySelector('#version').textContent = chrome.runtime.getManifest().name;
 

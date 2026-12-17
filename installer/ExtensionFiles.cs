@@ -20,7 +20,7 @@ namespace AssistantSetup {
             return System.Text.RegularExpressions.Regex.IsMatch(value, @"^[0-9]+\.[0-9]+\.[0-9]+\z") ? value : null;
         }
         internal static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
-        internal static readonly string[] Files = { "manifest.json", "background.js", "content.js", "vhome-adapter.js", "address-db.js", "korter-address-db.js", "updates.js", "popup.html", "popup.js" };
+        internal static readonly string[] Files = { "manifest.json", "background.js", "content.js", "vhome-adapter.js", "address-db.js", "korter-address-db.js", "updates.js", "popup.html", "popup.js", "vhome.png", "LICENSE", "NOTICE.txt" };
         internal static Dictionary<string, byte[]> Validate(byte[] bytes, string version) {
             var result = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             using (var memory = new MemoryStream(bytes))

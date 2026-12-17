@@ -13,6 +13,7 @@ try {
 }
 $runner = Join-Path $folder 'UpdateTest.exe'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (!(Test-Path -LiteralPath $compiler)) { $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 $code = @((Join-Path $folder 'build\Channel.cs'))
 $code += @('installer\ExtensionFiles.cs','installer\UpdateHost.cs','tests\UpdateTest.cs') | ForEach-Object { Join-Path $root $_ }
 & $compiler /nologo /target:exe /main:UpdateTest /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll "/out:$runner" @code
