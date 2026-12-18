@@ -24,6 +24,13 @@
     } catch { return ''; }
   };
 
+  async function watermarkKey(source) {
+    if (typeof source !== 'string' || !source.startsWith('https://media.vhome.ge/vrgeorgia/properties/') ||
+        !window.__SSLA_VR_PHOTO_KEY(source) || !globalThis.crypto?.subtle) return '';
+    const hash = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(source));
+    return 'wm/' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+  }
+
   // VHome can return 404 while its watermarked WebP is being generated. The
   // page's retry URL is usable only if it identifies this exact gallery photo.
   window.__SSLA_VR_RETRIES = async (images, schema) => {
@@ -31,6 +38,15 @@
     if (!needed.size || !globalThis.crypto?.subtle) return {};
     const candidates = new Set([].concat(schema?.image || []).map(item =>
       typeof item === 'string' ? item : item?.contentUrl || item?.url));
+    // VHome caps JSON-LD at 12. Its streamed gallery includes the remaining
+    // media references. Never trust their order or use an unmatched reference.
+    for (const script of document.querySelectorAll('script:not([src])')) {
+      const text = script.textContent;
+      if (!text.includes('media.vhome.ge/vrgeorgia/properties/')) continue;
+      for (const match of text.matchAll(/https:\/\/media\.vhome\.ge\/vrgeorgia\/properties\/[\w./-]+\.(?:jpe?g|webp|png|avif)\b/gi)) {
+        candidates.add(match[0]);
+      }
+    }
     for (const { name } of performance.getEntriesByType('resource')) {
       if (name.startsWith('https://vrgeorgia-api.onrender.com/api/media/watermarked?')) {
         candidates.add(new URL(name).searchParams.get('url'));
@@ -38,9 +54,7 @@
     }
     const retries = {};
     await Promise.all(Array.from(candidates, async source => {
-      if (!source?.startsWith('https://media.vhome.ge/vrgeorgia/properties/') || !window.__SSLA_VR_PHOTO_KEY(source)) return;
-      const hash = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(source));
-      const key = 'wm/' + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+      const key = await watermarkKey(source);
       if (needed.has(key)) retries[key] = source;
     }));
     return retries;
@@ -48,12 +62,12 @@
 
   // VHome's CDN has no CORS header. Use the existing extension worker directly
   // on these hosts rather than transferring the same image twice per attempt.
-  window.__SSLA_FETCH_IMAGE = async (url) => {
-    const deadline = Date.now() + 15000;
+  window.__SSLA_FETCH_IMAGE = async (url, timeout = 15000) => {
+    const deadline = Date.now() + timeout;
     const worker = globalThis.chrome?.runtime?.sendMessage;
     if (!worker || !window.__SSLA_VR_PHOTO_KEY(url)) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
+      const timer = setTimeout(() => controller.abort(), timeout);
       try {
         const res = await fetch(url, { signal: controller.signal });
         if (res.ok) return await res.blob();
@@ -62,25 +76,43 @@
       } finally { clearTimeout(timer); }
     }
     if (worker) {
-      const reply = await chrome.runtime.sendMessage({ type: 'FETCH_IMAGE_AS_DATA_URL', url, deadline });
-      if (reply?.ok && reply.dataUrl) return await (await fetch(reply.dataUrl)).blob();
+      let timer;
+      const reply = await Promise.race([
+        chrome.runtime.sendMessage({ type: 'FETCH_IMAGE_AS_DATA_URL', url, deadline }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Image timeout')), Math.max(0, deadline - Date.now()));
+        })
+      ]).finally(() => clearTimeout(timer));
+      if (reply?.ok && reply.dataUrl) {
+        // Do not issue a second fetch(data:...) in the destination page.
+        const comma = reply.dataUrl.indexOf(',');
+        const type = reply.dataUrl.slice(5, comma).split(';')[0].trim().toLowerCase();
+        const binary = atob(reply.dataUrl.slice(comma + 1));
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return new Blob([bytes], {type});
+      }
       if (reply?.error) throw new Error(reply.error);
     }
     throw new Error('ფოტო ვერ ჩამოიტვირთა: ' + url);
   };
 
-  window.__SSLA_PHOTO_FILE = async (listing, url, attempts = 1) => {
+  window.__SSLA_PHOTO_FILE = async (listing, url, attempts = 1, deadline = Infinity) => {
     const key = window.__SSLA_VR_PHOTO_KEY(url);
     const source = key.startsWith('wm/') && listing.raw?.photoRetries?.[key];
     if (key.startsWith('wm/')) attempts = Math.max(attempts, 3);
     for (let i = 0; i < attempts; i++) {
       try {
-        const retry = i === 1 && typeof source === 'string' && source.startsWith('https://media.vhome.ge/vrgeorgia/properties/') &&
-          window.__SSLA_VR_PHOTO_KEY(source);
-        const blob = await window.__SSLA_FETCH_IMAGE(retry ? 'https://vrgeorgia-api.onrender.com/api/media/watermarked?url=' + encodeURIComponent(source) : url);
+        const retry = i === 1 && source && await watermarkKey(source) === key;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('Image timeout');
+        const timeout = Math.min(remaining, Number.isFinite(deadline) && i === 0 ? 8000 : 15000);
+        const blob = await window.__SSLA_FETCH_IMAGE(retry ? 'https://vrgeorgia-api.onrender.com/api/media/watermarked?url=' + encodeURIComponent(source) : url, timeout);
         if (!blob?.size || !/^image\/(?:jpeg|png|webp|avif|gif)$/i.test(blob.type)) throw new Error('Invalid photo');
-        if (/^image\/(?:jpeg|png)$/i.test(blob.type)) return blob;
+        const native = /^image\/(?:jpeg|png)$/i.test(blob.type);
+        if (native && !Number.isFinite(deadline)) return blob;
         const bitmap = await createImageBitmap(blob);
+        if (native) { bitmap.close(); return blob; }
         const canvas = document.createElement('canvas');
         try {
           canvas.width = bitmap.width;
@@ -93,7 +125,7 @@
         return await new Promise((resolve, reject) => canvas.toBlob(
           out => out?.size ? resolve(out) : reject(new Error('Photo conversion failed')), 'image/jpeg', 0.92));
       } catch (error) {
-        if (i + 1 === attempts) throw error;
+        if (i + 1 === attempts || Date.now() >= deadline) throw error;
         await new Promise(resolve => setTimeout(resolve, 450 * (i + 1)));
       }
     }
@@ -2360,6 +2392,7 @@
       '<div id="kvla-body">' +
       '<button id="kvla-extract" class="kvla-btn primary">განცხადების აღება</button>' +
       '<button id="kvla-fill" class="kvla-btn primary">ფორმის შევსება / ატვირთვა</button>' +
+      '<button id="kvla-photo-retry" type="button" class="kvla-btn" hidden>მხოლოდ ფოტოების ხელახლა ცდა</button>' +
       '<button id="kvla-preview" class="kvla-btn">Draft Preview</button>' +
       '<button id="kvla-cover" type="button" class="kvla-btn" hidden>მთავარი ფოტოს შეცვლა</button>' +
       '<div id="kvla-choices" style="display:none;grid-template-columns:repeat(3,1fr);gap:5px;max-height:170px;overflow:auto;margin-top:6px"></div>' +
@@ -2372,6 +2405,7 @@
     window.__SSLA_LOG_UI.installPanelBehavior(box, { bodySelector: '#kvla-body', minimizeSelector: '#kvla-min' });
     box.querySelector('#kvla-extract').addEventListener('click', window.__SSLA_LOG_UI.command(extractAndSave));
     box.querySelector('#kvla-fill').addEventListener('click', window.__SSLA_LOG_UI.command(fillFromDraft));
+    box.querySelector('#kvla-photo-retry').addEventListener('click', window.__SSLA_LOG_UI.command(retryKorterPhotos));
     box.querySelector('#kvla-preview').addEventListener('click', window.__SSLA_LOG_UI.command(previewDraft));
     box.querySelector('#kvla-cover').addEventListener('click', chooseKorterCover);
     if (isVr) {
@@ -3356,6 +3390,8 @@
     }
     const propertyType = mapKorterPropertyType(listing);
     await ensureKorterCategory(listing, filled, skipped);
+    // Only prepare files here. Dispatch still requires the final form and gallery checks.
+    const photos = korterImagePreviewCount() ? null : prepareKorterPhotos(listing, sourceImageLimit(listing, 30));
     await wait(700);
     const citySelected = await fillKorterCity(listing.location || 'თბილისი', filled, skipped);
     const korterAddress = resolveKorterMappedAddress(listing);
@@ -3393,7 +3429,7 @@
     await fillKorterField(['description.ka-GE'], ['აღწერა'], listing.description, 'აღწერა', filled, skipped);
     await fillKorterField(['externalId'], ['განცხადების ID', 'ID'], listing.sourceListingId, 'განცხადების ID', filled, skipped);
     const price = await fillKorterPrice(listing, skipped);
-    await setImages(listing, filled, skipped, { max: sourceImageLimit(listing, 30) });
+    await setImages(listing, filled, skipped, { max: sourceImageLimit(listing, 30), photos });
     if (propertyType === 'ბინა') await verifyKorterFloors(listing, filled, skipped);
     if (streetSelected && !korterHasStreet(korterAddress.mapping.korterAddress)) {
       const index = filled.findIndex(line => line.startsWith('ქუჩა:'));
@@ -4289,39 +4325,103 @@
     }
   }
 
-  async function setImages(listing, filled, skipped, options = {}) {
+  function photoFailure(error) {
+    const reason = String(error?.message || error);
+    if (/^HTTP \d{3}$/.test(reason)) return reason;
+    if (/abort|timeout|deadline/i.test(reason)) return 'timeout';
+    if (/bitmap|canvas|decode|invalid photo|conversion/i.test(reason)) return 'image format';
+    if (/message|receiving end|extension context/i.test(reason)) return 'extension connection';
+    return 'network';
+  }
+
+  // Keep only this tab's unfinished downloads, never replay an upload event.
+  let photoRetry = null;
+  function clearPhotoRetry() {
+    clearTimeout(photoRetry?.timer);
+    photoRetry = null;
+    const button = document.getElementById('kvla-photo-retry');
+    if (button) button.hidden = true;
+  }
+
+  function photoSignature(listing) {
+    return JSON.stringify([listing.source, listing.sourceListingId, listing.images]);
+  }
+
+  async function retryKorterPhotos() {
+    if (fillingKorter || !photoRetry) return;
+    fillingKorter = true;
+    try {
+      const listing = await getDraft();
+      if (!isKorterCreate() || !listing || !photoRetry || photoSignature(listing) !== photoRetry.signature ||
+          !clean(listing.sourceListingId) || clean(document.getElementById('externalId')?.value) !== clean(listing.sourceListingId) ||
+          korterImagePreviewCount()) {
+        clearPhotoRetry();
+        return status('Korter: განცხადება ან გალერეა შეიცვალა; ფოტოები არ გაგზავნილა', 'warning');
+      }
+      const filled = [], skipped = [];
+      await setImages(listing, filled, skipped, {max:sourceImageLimit(listing, 30)});
+      status([...filled, ...skipped].join('\n'), skipped.length ? 'warning' : 'success');
+    } catch (error) {
+      status('შეცდომა: ' + error.message, 'error');
+    } finally { fillingKorter = false; }
+  }
+
+  function prepareKorterPhotos(listing, max) {
     const sourceUrls = normalizeImageUrls(Array.isArray(listing.images) ? listing.images : [], listing);
-    const urls = sourceUrls.slice(0, options.max || sourceImageLimit(listing, 16));
-    if (!urls.length) return skipped.push('ფოტოები: არ არის');
-    if (sourceUrls.length > urls.length) skipped.push('ფოტოები: ლიმიტით გამოტოვებულია ' + (sourceUrls.length - urls.length));
-    if (!findKorterPhotoTarget()) return skipped.push('ფოტოები: ფოტოების ატვირთვის ველი ვერ მოიძებნა');
-    const beforeCount = korterImagePreviewCount();
-    if (beforeCount) {
+    const urls = sourceUrls.slice(0, max);
+    const cache = photoRetry?.signature === photoSignature(listing) ? photoRetry.downloads : null;
+    clearPhotoRetry();
+    const deadline = Date.now() + 45000;
+    let completed = 0;
+    const progress = { active:true };
+    if (urls.length) status('ფოტოების ჩამოტვირთვა: 0/' + urls.length, 'working');
+    const pending = mapWithConcurrency(urls, 4, async (url, index) => {
+      try {
+        if (cache?.[index]?.blob) return cache[index];
+        const blob = await window.__SSLA_PHOTO_FILE(listing, url, 3, deadline);
+        return { index, blob };
+      } catch (error) {
+        return { index, reason: photoFailure(error) };
+      } finally {
+        if (progress.active) status('ფოტოები დამუშავდა: ' + (++completed) + '/' + urls.length, 'working');
+      }
+    });
+    return { urls, sourceUrls, pending, progress };
+  }
+
+  async function setImages(listing, filled, skipped, options = {}) {
+    if (korterImagePreviewCount()) {
+      if (options.photos) options.photos.progress.active = false;
+      clearPhotoRetry();
       skipped.push('ფოტოები: ფორმაში უკვე არის ფოტოები; ახალი ატვირთვის წინ გაასუფთავეთ ფორმა');
       skipped.push(...korterPhotoWarnings());
       return;
     }
+    const { urls, sourceUrls, pending } = options.photos || prepareKorterPhotos(listing, options.max || sourceImageLimit(listing, 16));
+    if (!urls.length) return skipped.push('ფოტოები: არ არის');
+    if (sourceUrls.length > urls.length) skipped.push('ფოტოები: ლიმიტით გამოტოვებულია ' + (sourceUrls.length - urls.length));
     try {
       const files = [];
-      let completed = 0;
-      const downloads = await mapWithConcurrency(urls, 3, async (url, index) => {
-        try {
-          const blob = await window.__SSLA_PHOTO_FILE(listing, url, 3);
-          completed += 1;
-          status('ფოტოები ჩამოიტვირთა ' + completed + '/' + urls.length + '...', 'working');
-          return { index, blob };
-        } catch (_) {
-          return { index, blob: null };
-        }
-      });
+      const downloads = await pending;
       const failed = [];
       for (const item of downloads) {
-        if (!item.blob) { failed.push(item.index + 1); continue; }
+        if (!item.blob) { failed.push((item.index + 1) + ': ' + item.reason); continue; }
         const ext = item.blob.type === 'image/png' ? 'png' : 'jpg';
         files.push(new File([item.blob], String(item.index + 1).padStart(2, '0') + '.' + ext, { type: item.blob.type || 'image/jpeg' }));
       }
-      if (!files.length) throw new Error('არც ერთი ფოტო ვერ ჩამოიტვირთა');
-      if (failed.length) skipped.push('ფოტოები: ვერ ჩამოიტვირთა ' + failed.length + ' (' + failed.join(', ') + ')');
+      if (failed.length) {
+        // A partial upload blocks another attempt and can change the cover.
+        if (isKorterCreate() && clean(listing.sourceListingId) &&
+            clean(document.getElementById('externalId')?.value) === clean(listing.sourceListingId) &&
+            !korterImagePreviewCount()) {
+          photoRetry = {signature:photoSignature(listing), downloads, timer:setTimeout(clearPhotoRetry, 300000)};
+          panel().querySelector('#kvla-photo-retry').hidden = false;
+        }
+        skipped.push('შეცდომა: ფოტოები: ჩამოიტვირთა ' + files.length + '/' + urls.length +
+          '; ატვირთვა არ დაწყებულა. სცადეთ ხელახლა (' + failed.join(', ') + ')');
+        return;
+      }
+      if (!findKorterPhotoTarget()) return skipped.push('ფოტოები: ფოტოების ატვირთვის ველი ვერ მოიძებნა');
       const expectedCount = files.length;
       const upload = await sendKorterPhotos(files, listing.sourceListingId);
       skipped.push(...korterPhotoWarnings());

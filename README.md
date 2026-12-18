@@ -42,11 +42,14 @@ npm install --ignore-scripts
 npm test
 npx playwright install chromium --no-shell
 node tests/open-tabs.cjs
+node tests/korter-photos.cjs
 npm run test:windows
 pwsh -File installer/Build.ps1
 ```
 
 The Chrome tests intercept pages with local fixtures. The Windows tests use a separate temporary signing identity and installation directory. No listing is published. Building Setup uses the existing public channel file and does not require a private key.
+
+Optional photo integration check: `node tests/korter-photos.cjs --live` downloads VHome listing 100678 and its 15 photos in a disposable profile, then forces the fallback path. The Korter destination stays simulated. This check depends on the public listing remaining available and unchanged.
 
 Optional live upgrade test: after building, run `pwsh -File tests/live-update.ps1 -From 1.0.3 -To 1.0.4`, substituting the latest public version for the target. Requires the approved older ZIP in dist, both approvals, matching permissions, Chrome for Testing and network access. It registers a temporary per-user Chrome native host for a disposable extension ID, waits for the real two-minute alarm and checks four open fixture forms, the installed version and the backup. It removes the test host and directory on exit.
 

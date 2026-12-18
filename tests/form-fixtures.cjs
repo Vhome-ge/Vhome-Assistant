@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const key = 'ssListingAssistantDraft';
 const draft = { source: 'vhome.ge', currency: 'GEL', priceGel: 141155, priceUsd: 54500 };
-const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64');
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
 
 async function inject(page, version, hooks = false) {
   const release = path.resolve(__dirname, '../extension');

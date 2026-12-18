@@ -1,5 +1,10 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.0.6 - Korter photo recovery
+- Match VHome's watermarked fallback links beyond the first 12 photos and prepare images while filling the form.
+- Validate files before sending the gallery. Report failed photo numbers and reasons instead of silently dropping photos.
+- Retry missing downloads for five minutes in the same tab without filling the form again. Do not replay an upload into a changed gallery.
+
 ## 1.0.5 - Background updates and check times
 - Setup 1.1.2 offers Background update for compatible existing files. First installs, browser repairs and permission changes still require the visible Install flow.
 - Show the last check and next scheduled check or retry in the toolbar popup.

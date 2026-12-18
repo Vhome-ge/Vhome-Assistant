@@ -86,13 +86,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), remaining);
     try {
-      const res = await fetch(message.url, { credentials: 'omit', cache: 'no-store', signal: controller.signal });
+      const immutable = /^https:\/\/media\.vhome\.ge\/vrgeorgia\/wm\/v\d+\/[a-f0-9]{40}\.webp$/i.test(message.url);
+      const res = await fetch(message.url, { credentials: 'omit', cache: immutable ? 'default' : 'no-store', signal: controller.signal });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const contentType = res.headers.get('content-type') || 'image/jpeg';
       const buffer = await res.arrayBuffer();
       sendResponse({ ok: true, dataUrl: 'data:' + contentType + ';base64,' + arrayBufferToBase64(buffer) });
     } catch (error) {
-      sendResponse({ ok: false, error: error.message || String(error) });
+      sendResponse({ ok: false, error: controller.signal.aborted ? 'Image timeout' : error.message || String(error) });
     } finally {
       clearTimeout(timer);
     }
