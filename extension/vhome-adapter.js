@@ -97,6 +97,15 @@
     return Number.isFinite(amount) && amount > 0 ? { currency: '$', amount } : null;
   }
 
+  async function confirmField(root, aliases, expected) {
+    // A detached input can retain the requested value even after React
+    // replaces it with an empty one. Verify only the live control.
+    return window.__SSLA_WAIT_STABLE(() => {
+      const field = fieldGroup(root, aliases)?.control;
+      return field?.isConnected && sameValue(field.value, expected) && field;
+    }, 900, 150);
+  }
+
   function propertyOf(listing) {
     const type = text(listing.propertyType);
     if (/ბინა/.test(type)) return 'ბინა';
@@ -155,19 +164,15 @@
         const previous = text(group.control.value);
         if (!previous) return true;
         setValue(group.control, '');
-        await pause(80);
-        const actual = text(fieldGroup(root, aliases)?.control.value || group.control.value);
-        if (!actual) recordCleared(name, previous, actual);
+        const cleared = await confirmField(root, aliases, '');
+        const actual = text(fieldGroup(root, aliases)?.control.value);
+        if (cleared) recordCleared(name, previous, actual);
         else record(name, '', actual, false, 'შეცდომა: ძველი მნიშვნელობა ვერ გასუფთავდა');
-        return !actual;
+        return !!cleared;
       }
       setValue(group.control, value);
-      await pause(80);
-      // React may replace the input after formatting, but the field that received
-      // the user-like event remains the most reliable first confirmation.
-      const refreshed = fieldGroup(root, aliases)?.control.value;
-      const actual = present(refreshed) ? refreshed : group.control.value;
-      const confirmed = sameValue(actual, value);
+      const confirmed = !!await confirmField(root, aliases, value);
+      const actual = fieldGroup(root, aliases)?.control.value ?? '';
       record(name, value, actual, confirmed);
       return confirmed;
     }
@@ -177,9 +182,9 @@
       if (direct?.control && !direct.control.disabled && text(direct.control.value)) {
         const previous = text(direct.control.value);
         setValue(direct.control, '');
-        await pause(80);
-        const actual = text(fieldGroup(root, [label])?.control.value || direct.control.value);
-        if (!actual) recordCleared(name, previous, actual);
+        const cleared = await confirmField(root, [label], '');
+        const actual = text(fieldGroup(root, [label])?.control.value);
+        if (cleared) recordCleared(name, previous, actual);
         else record(name, '', actual, false, 'ძველი მნიშვნელობა ვერ გასუფთავდა');
       }
       const group = label ? (choiceGroup(root, label) || await until(() => choiceGroup(root, label), 900)) : null;
@@ -243,6 +248,27 @@
       }
     }
 
+    // Inspect the restored draft before changing its category or map. Opening
+    // the accordion is necessary when VHome unmounts collapsed inputs.
+    const basics = await section('ძირითადი ინფორმაცია');
+    const previousFields = [
+      [['სათაური'], listing.title], [['აღწერა'], listing.description],
+      [['სრული ფასი'], priceOf(listing)?.amount, true],
+      [['სახლის ფართობი', 'ფართობი'], listing.houseAreaM2, true],
+      [['მიწის ფართი', 'მიწის ფართობი'], listing.landAreaM2, true]
+    ];
+    if (!basics || !fieldGroup(basics, ['სათაური'])) {
+      throw new Error('VHome: არსებული მონაცემები ვერ შემოწმდა. ფორმა უცვლელია.');
+    }
+    const conflict = previousFields.some(([labels, expected, numeric]) => {
+      const current = text(fieldGroup(basics, labels)?.control.value);
+      return current && !(numeric && current === '0') && !sameValue(current, expected);
+    });
+    const photoButton = [...main.querySelectorAll('h3')].find(el => key(el.textContent) === 'ფოტოები')?.closest('button');
+    const gallery = photoButton && sectionRoot(photoButton, main);
+    if (conflict || photoCount(gallery === main ? photoButton : gallery) > 0) {
+      throw new Error('VHome: ფორმაში უკვე არის სხვა მონაცემები ან ფოტოები. გახსენით ცარიელი ფორმა.');
+    }
     let root = await section('ტიპი და გარიგება');
     const deal = text(listing.dealType);
     await choose(root, 'გარიგების ტიპი', /ქირ/.test(deal) ? 'ქირავდება' : deal, 'გარიგების ტიპი');
@@ -607,7 +633,6 @@
       await write(root, ['აღწერა'], listing.description, 'აღწერა');
       const price = priceOf(listing);
       if (price) {
-        await write(root, ['სრული ფასი'], null, 'ფასი');
         if (await choose(root, '', price.currency, 'ვალუტა')) {
           await write(root, ['სრული ფასი'], price.amount, 'ფასი');
         } else {
@@ -714,15 +739,18 @@
     await Promise.all([worker(), worker(), worker()]);
     const transfer = new DataTransfer();
     files.filter(Boolean).forEach(file => transfer.items.add(file));
+    let confirmed = false;
     if (transfer.files.length) {
+      if (!input.isConnected || input.disabled || input.files.length || photoCount(root)) {
+        return record('ფოტოები', urls.length, photoCount(root), false, 'ფორმა ან გალერეა შეიცვალა; ატვირთვა გამოტოვებულია');
+      }
       input.files = transfer.files;
       // One delivery path only; change plus drop duplicates uploads on React forms.
       input.dispatchEvent(new Event('change', { bubbles: true }));
-      await until(() => (photoCount(root) || 0) >= transfer.files.length, 20000);
-      await pause(250);
+      confirmed = await window.__SSLA_WAIT_STABLE(() => photoCount(root) === transfer.files.length, 20000, 250);
     }
     const actual = photoCount(root);
-    record('ფოტოები', selectedUrls.length, actual, actual === selectedUrls.length && !errors.length, 'ვერ დადასტურდა: ' + actual + '/' + selectedUrls.length + (errors.length ? '; ' + errors.join('; ') : ''));
+    record('ფოტოები', selectedUrls.length, actual, !!confirmed && actual === selectedUrls.length && !errors.length, 'ვერ დადასტურდა: ' + actual + '/' + selectedUrls.length + (errors.length ? '; ' + errors.join('; ') : ''));
     if (urls.length > 30) record('ფოტოების ლიმიტი', urls.length, actual, false, 'გამოტოვა: VHome-ის ლიმიტია 30');
   }
 

@@ -51,12 +51,15 @@ async function checkMyHome(browser, version, data, initialAmount, acceptsUsd = t
       '<section>' + priceMarkup + '</section><textarea></textarea></main>' }));
     await page.goto(url);
     await page.evaluate(({ key, data, initialAmount, acceptsUsd, layout }) => {
-      localStorage.setItem(key, JSON.stringify(data));
+      Object.defineProperty(window.chrome,'storage',{value:{local:{get:async()=>({[key]:data})}}});
       const price = document.querySelector('#total_price, #price');
       const symbol = document.querySelector('#symbol');
       const usd = document.querySelector('#usd');
       const gel = document.querySelector('#gel');
       price.value = initialAmount;
+      if (layout.lateEdit) price.addEventListener('change', () => {
+        if (price.value === String(data.priceUsd)) setTimeout(() => { price.value = '77000'; }, 220);
+      });
       window.switchValues = [];
       const { selected, hidesPrefix, lockedPrefix, slider, misplaced } = layout;
       const pill = document.querySelector('#pill');
@@ -148,7 +151,9 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
           e.target.replaceWith(e.target.cloneNode());
           setTimeout(()=>{
             files.slice(0,batchLimit).forEach(addPreview);
-            if(changeGallery) addPreview({name:'unexpected.png'});
+            if(changeGallery===true) addPreview({name:'unexpected.png'});
+            if(changeGallery==='swap') setTimeout(()=>{gallery.querySelector('img').src='https://new-cdn.korter.ge/photo/replacement.png';},450);
+            if(changeGallery==='id') setTimeout(()=>{document.querySelector('#externalId').value='another';},450);
           }, changes===1 ? delay : 50);
         }
       });
@@ -161,7 +166,13 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
       });
       const filled = [], skipped = [];
       const amount = await window.testKorterPrice(draft, skipped);
-      await window.testKorterPhotos({ ...draft, images: photos }, filled, skipped, {max:30});
+      if(changeGallery==='id'){
+        const id=document.createElement('input');
+        id.id='externalId';
+        id.value='100588';
+        document.body.append(id);
+      }
+      await window.testKorterPhotos({ ...draft, sourceListingId:'100588', images: photos }, filled, skipped, {max:30});
       return { amount, price: price.value, beforeSwitch, drops, changes, decoyChanges, filled, skipped, sent, previews: gallery.querySelectorAll('img').length };
     }, { draft, photos, drop, existing, delay, batchLimit, reject, changeGallery });
     assert.deepEqual(result.amount, { currency: 'USD', amount: 54500 });
@@ -176,7 +187,7 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
     } else if (reject || changeGallery) {
       assert.equal(result.changes,1);
       assert.equal(result.filled.length,0);
-      assert.match(result.skipped.join(),reject ? /უარყო/ : /ზედმეტი/);
+      assert.match(result.skipped.join(),reject ? /უარყო/ : changeGallery===true ? /ზედმეტი/ : /შეიცვალა/);
     } else {
       assert(result.filled.includes('ფოტოები ('+count+')'), JSON.stringify(result));
       assert.equal(result.previews,count);

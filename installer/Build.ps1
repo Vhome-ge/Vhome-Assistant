@@ -27,7 +27,7 @@ try {
     if (!$rsa.PublicOnly -or $rsa.KeySize -lt 3072) { throw 'Invalid RSA public key.' }
 } finally { $rsa.Dispose() }
 $public = [Convert]::ToBase64String($key)
-$setup = '1.1.2'
+$setup = '1.1.6'
 $output = Join-Path $dist "$($manifest.name)-Setup-$setup.exe"
 $runtime = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (!(Test-Path -LiteralPath $runtime)) { $runtime = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
@@ -80,6 +80,7 @@ $arguments = @(
     "/reference:$(Join-Path $runtime 'WPF\WindowsBase.dll')",
     "/reference:$(Join-Path $runtime 'WPF\UIAutomationClient.dll')",
     "/reference:$(Join-Path $runtime 'WPF\UIAutomationTypes.dll')",
+    '/main:AssistantSetup.Program', (Join-Path $PSScriptRoot 'UpdateHost.cs'),
     (Join-Path $PSScriptRoot 'Installer.cs')
 )
 & (Join-Path $runtime 'csc.exe') @shared @arguments @sources

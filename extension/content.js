@@ -100,14 +100,14 @@
   window.__SSLA_PHOTO_FILE = async (listing, url, attempts = 1, deadline = Infinity) => {
     const key = window.__SSLA_VR_PHOTO_KEY(url);
     const source = key.startsWith('wm/') && listing.raw?.photoRetries?.[key];
+    let backup = '';
     if (key.startsWith('wm/')) attempts = Math.max(attempts, 3);
     for (let i = 0; i < attempts; i++) {
       try {
-        const retry = i === 1 && source && await watermarkKey(source) === key;
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw new Error('Image timeout');
         const timeout = Math.min(remaining, Number.isFinite(deadline) && i === 0 ? 8000 : 15000);
-        const blob = await window.__SSLA_FETCH_IMAGE(retry ? 'https://vrgeorgia-api.onrender.com/api/media/watermarked?url=' + encodeURIComponent(source) : url, timeout);
+        const blob = await window.__SSLA_FETCH_IMAGE(i === 1 && backup ? backup : url, timeout);
         if (!blob?.size || !/^image\/(?:jpeg|png|webp|avif|gif)$/i.test(blob.type)) throw new Error('Invalid photo');
         const native = /^image\/(?:jpeg|png)$/i.test(blob.type);
         if (native && !Number.isFinite(deadline)) return blob;
@@ -126,6 +126,12 @@
           out => out?.size ? resolve(out) : reject(new Error('Photo conversion failed')), 'image/jpeg', 0.92));
       } catch (error) {
         if (i + 1 === attempts || Date.now() >= deadline) throw error;
+        if (i === 0 && source && await watermarkKey(source) === key) {
+          backup = 'https://vrgeorgia-api.onrender.com/api/media/watermarked?url=' + encodeURIComponent(source);
+          // A missing CDN object has a separate, validated watermarked endpoint.
+          // Retain backoff on throttling, timeouts and server errors.
+          if (error.message === 'HTTP 404') continue;
+        }
         await new Promise(resolve => setTimeout(resolve, 450 * (i + 1)));
       }
     }
@@ -134,6 +140,23 @@
 
 (() => {
   if (window.__SSLA_LOG_UI) return;
+
+  // A late match still gets its full stability window. Returning a control
+  // instead of true restarts confirmation if the site replaces the element.
+  window.__SSLA_WAIT_STABLE = async (read, timeout, stableMs = 150) => {
+    const deadline = performance.now() + timeout;
+    let candidate = null, since = 0;
+    while (true) {
+      const value = read();
+      const now = performance.now();
+      if (!value || value !== candidate) {
+        if (now > deadline) return null;
+        candidate = value;
+        since = now;
+      } else if (now - since >= stableMs) return value;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  };
 
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const escapeHtml = (value) => String(value).replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
@@ -439,13 +462,53 @@
   window.__SSLA_LOG_UI = { completionMessage, completionMode, statusMode, render, installPanelBehavior, command };
 })();
 
+// One authoritative store across all portals. Only fresh Assistant clipboard
+// transfers from another browser may supersede a stored draft or a deletion.
+(() => {
+  const key = 'ssListingAssistantDraft';
+  const cleared = 'ssListingAssistantClearedAt';
+  const store = globalThis.chrome?.storage?.local;
+  if (store) {
+    // Remove the old per-site replica without importing page-controlled data.
+    try { localStorage.removeItem(key); } catch {}
+  }
+  async function saveDraft(listing) {
+    if (!store) throw new Error('Draft: განაახლეთ გვერდი');
+    if (!listing) {
+      await store.set({ [key]: null, [cleared]: Date.now() });
+      return;
+    }
+    listing.raw = { ...listing.raw, extractedAt: new Date().toISOString() };
+    await store.set({ [key]: listing });
+    try { await navigator.clipboard.writeText(JSON.stringify(listing, null, 2)); } catch {}
+  }
+
+  async function getDraft() {
+    if (!store) throw new Error('Draft: განაახლეთ გვერდი');
+    let transfer;
+    try {
+      const data = JSON.parse(await navigator.clipboard.readText());
+      const candidate = data?.listing || data;
+      if (candidate?.sourceListingId && Array.isArray(candidate.images) &&
+          /^(?:ss|myhome|vhome|vrgeorgia|korter)\.ge$/.test(candidate.source)) transfer = candidate;
+    } catch {}
+    const state = await store.get([key, cleared]);
+    const current = state[key];
+    const saved = Date.parse(current?.raw?.extractedAt || current?.extractedAt) || 0;
+    const incoming = Date.parse(transfer?.raw?.extractedAt);
+    if (incoming > Math.max(saved, state[cleared] || 0) && incoming <= Date.now()) return transfer;
+    return current || null;
+  }
+  window.__SSLA_DRAFT = { saveDraft, getDraft };
+})();
+
 (() => {
   if (!location.hostname.includes('home.ss.ge')) return;
   if (window.__ssListingAssistantV0520) return;
   window.__ssListingAssistantV0520 = true;
   document.getElementById('ss-listing-assistant')?.remove();
 
-  const DRAFT_KEY = 'ssListingAssistantDraft';
+  const { saveDraft, getDraft } = window.__SSLA_DRAFT;
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const isListingPage = () => location.href.includes('/udzravi-qoneba/') && !location.href.includes('/create') && Boolean(inferListingId(location.href));
@@ -482,7 +545,13 @@
     box.querySelector('#ssla-fill').addEventListener('click', window.__SSLA_LOG_UI.command(fillFromDraft));
     box.querySelector('#ssla-open').addEventListener('click', () => status('უსაფრთხოების გამო ავტომატური გადასვლა გამორთულია. SS-ზე ხელით გახსენი ატვირთვის ფორმა და მერე დააჭირე ფორმის შევსებას.'));
     box.querySelector('#ssla-preview').addEventListener('click', window.__SSLA_LOG_UI.command(previewDraft));
-    box.querySelector('#ssla-clear').addEventListener('click', window.__SSLA_LOG_UI.command(async () => { await saveDraft(null); status('Draft წაიშალა'); }));
+    box.querySelector('#ssla-clear').addEventListener('click', window.__SSLA_LOG_UI.command(async () => {
+      await saveDraft(null);
+      const restore = box.querySelector('#ssla-restore');
+      restore.hidden = true;
+      restore.onclick = null;
+      status('Draft წაიშალა');
+    }));
     updateButtonHints();
     return box;
   }
@@ -518,54 +587,6 @@
     box.querySelector('#ssla-open').style.display = 'none';
   }
 
-  async function storageGet(key) {
-    let shared = null;
-    if (globalThis.chrome?.storage?.local) {
-      try { shared = await new Promise((resolve) => chrome.storage.local.get([key], (data) => resolve(data[key] || null))); } catch {}
-    }
-    let local = null;
-    try { local = JSON.parse(localStorage.getItem(key) || 'null'); } catch {}
-    return newestDraft(shared, local);
-  }
-
-  async function storageSet(key, value) {
-    if (globalThis.chrome?.storage?.local) {
-      await new Promise((resolve) => {
-        if (value === null || value === undefined) chrome.storage.local.remove([key], resolve);
-        else chrome.storage.local.set({ [key]: value }, resolve);
-      });
-    }
-    if (value === null || value === undefined) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
-  }
-
-  function draftTime(draft) {
-    const raw = draft?.raw?.extractedAt || draft?.extractedAt || '';
-    const time = Date.parse(raw);
-    return Number.isFinite(time) ? time : 0;
-  }
-
-  function newestDraft(a, b) {
-    if (!a) return b || null;
-    if (!b) return a || null;
-    return draftTime(b) > draftTime(a) ? b : a;
-  }
-
-  async function saveDraft(listing) {
-    if (listing && !listing.raw?.extractedAt) listing.raw = { ...(listing.raw || {}), extractedAt: new Date().toISOString() };
-    await storageSet(DRAFT_KEY, listing);
-    try { if (listing) await navigator.clipboard.writeText(JSON.stringify(listing, null, 2)); } catch {}
-  }
-
-  async function getDraft() {
-    let draft = await storageGet(DRAFT_KEY);
-    try {
-      const text = await navigator.clipboard.readText();
-      const json = JSON.parse(text);
-      if (json && (json.source === 'ss.ge' || json.source === 'myhome.ge' || json.sourceUrl || json.listing)) draft = newestDraft(draft, json.listing || json);
-    } catch {}
-    return draft || null;
-  }
 
   async function extractAndSave() {
     try {
@@ -886,7 +907,12 @@
     box.dataset.filling = '1';
     box.querySelector('#ssla-restore').hidden = true;
     try {
-      const listing = restore?.gallery ? restore.listing : await getDraft();
+      const listing = await getDraft();
+      if (restore?.gallery && (listing?.source !== restore.listing.source ||
+          listing?.sourceListingId !== restore.listing.sourceListingId ||
+          listing?.raw?.extractedAt !== restore.listing.raw?.extractedAt)) {
+        throw new Error('SS: Draft შეიცვალა. ხელახლა შეამოწმეთ ფოტოები.');
+      }
       if (!listing) throw new Error('Draft ვერ მოიძებნა. ჯერ listing გვერდზე დააჭირე განცხადების აღებას.');
       if (!isCreatePage()) throw new Error('ჯერ ხელით გახსენი SS-ის ატვირთვის ფორმა. ავტომატური გადასვლა გამორთულია, რომ help გვერდები/ახალი ფანჯრები აღარ გაიხსნას.');
       status('ვავსებ ფორმას...\n' + summary(listing));
@@ -983,12 +1009,17 @@
   async function fillForm(listing, keepPhotos = false) {
     const filled = [];
     const skipped = [];
+    // Overlap downloads only. Recheck the live picker and gallery before dispatch.
+    const photos = !keepPhotos && findSsFileInput() && !ssGallery().length ? prepareSsPhotos(listing) : null;
     const isCommercial = /კომერც/.test(clean(listing.propertyType) + ' ' + clean(listing.title));
     const ssStreet = ssMappedStreet(listing);
     const ssHouseNumber = clean(listing.address?.houseNumber || listing.houseNumber);
     const streetParts = splitStreet(ssStreet);
-    await selectReact('#react-select-2-input', listing.location || 'თბილისი', 'ქალაქი', filled, skipped, 0);
-    if (streetParts.street || ssStreet) {
+    const city = listing.location || 'თბილისი';
+    await selectReact('#react-select-2-input', city, 'ქალაქი', filled, skipped, 0);
+    if (!filled.includes('ქალაქი')) {
+      skipped.push('ქუჩა: ქალაქი ვერ დადასტურდა');
+    } else if (streetParts.street || ssStreet) {
       await selectReact('#react-select-3-input', streetParts.street || ssStreet, 'ქუჩა', filled, skipped, 1);
     } else if (listing.address) {
       skipped.push('ქუჩა: SS შესაბამისობა ვერ მოიძებნა (' + (listing.address.sourceStreet || listing.address.raw || '-') + ')');
@@ -1023,7 +1054,7 @@
     else if (!isCommercial && listing.project) skipped.push('პროექტი: SS-ის ზუსტი შესაბამისობა ვერ მოიძებნა (' + listing.project + ')');
     if (isCommercial) clickOptionInAnySection(['კომერციული ფართის ტიპი', 'კომერციული ტიპი', 'ფართის ტიპი'], mapCommercialType(listing.commercialType || listing.title), 'კომერციული ფართის ტიპი', filled, skipped);
     clickFirstOptionInSection('მდგომარეობა', mapSsRenovationOptions(listing.renovation), 'მდგომარეობა', filled, skipped);
-    clickFeatures(listing, filled, skipped);
+    await clickFeatures(listing, filled, skipped);
     fillByPlaceholder('ჩაწერე აქ...', listing.description, 'აღწერა', filled, skipped);
     // SS keeps the authenticated account's contact details; source contact data must not overwrite them.
     filled.push('კონტაქტი: ანგარიშის არსებული მონაცემები შენარჩუნდა');
@@ -1033,7 +1064,17 @@
     }
     await fillSsPrice(listing, filled, skipped);
     if (keepPhotos) filled.push('ფოტოები: შენარჩუნდა ' + ssGallery().length);
-    else await setImages(listing, filled, skipped);
+    else await setImages(listing, filled, skipped, photos);
+    const cityOk = ssCityConfirmed(city);
+    const streetOk = cityOk && ssStreetConfirmed(streetParts.street || ssStreet);
+    const numberOk = streetOk && clean(document.querySelector('input[name="house-number"]')?.value) === clean(ssHouseNumber || streetParts.houseNumber);
+    for (const [label, valid] of [['ქალაქი', cityOk], ['ქუჩა', streetOk], ['სახლის ნომერი', numberOk]]) {
+      const index = filled.indexOf(label);
+      if (index >= 0 && !valid) {
+        filled.splice(index, 1);
+        skipped.push('შეცდომა: SS: ' + label + ' საბოლოოდ ვერ დადასტურდა');
+      }
+    }
     if (filled.includes('ფასი') && (!ssTotalSelected() || Number(findActiveSsPriceInput('USD')?.value) !== Number(listing.priceUsd))) {
       filled.splice(filled.indexOf('ფასი'), 1);
       skipped.push('შეცდომა: SS-ის ფორმამ USD ფასი ვერ შეინარჩუნა');
@@ -1051,36 +1092,41 @@
     return { filled, skipped };
   }
 
-  async function setImages(listing, filled, skipped) {
-    if (ssGallery().length) return skipped.push('ფოტოები: გალერეა ცარიელი არ არის; ატვირთვა გამოტოვებულია');
+  function prepareSsPhotos(listing) {
     const sourceUrls = Array.isArray(listing.images) ? listing.images : [];
     const urls = sourceUrls.slice(0, 15);
-    if (!urls.length) return skipped.push('ფოტოები: არ არის');
+    const files = new Array(urls.length);
+    let cursor = 0;
+    async function worker() {
+      while (cursor < urls.length) {
+        const i = cursor++;
+        try {
+          const blob = await window.__SSLA_PHOTO_FILE(listing, urls[i]);
+          const ext = blob.type === 'image/png' ? 'png' : 'jpg';
+          files[i] = new File([blob], String(i + 1).padStart(2, '0') + '.' + ext, { type: blob.type || 'image/jpeg' });
+        } catch {
+          files[i] = null;
+        }
+      }
+    }
+    const pending = Promise.all(Array.from({ length: Math.min(6, urls.length) }, worker));
+    return {sourceUrls, urls, files, pending};
+  }
+
+  async function setImages(listing, filled, skipped, prepared) {
+    if (ssGallery().length) return skipped.push('ფოტოები: გალერეა ცარიელი არ არის; ატვირთვა გამოტოვებულია');
+    if (!listing.images?.length) return skipped.push('ფოტოები: არ არის');
     const input = await waitForSsFileInput();
     if (!input) return skipped.push('ფოტოები: input ვერ მოიძებნა');
     try {
       const dt = new DataTransfer();
-      const failed = [];
-      const files = new Array(urls.length);
-      let cursor = 0;
-      async function worker() {
-        while (cursor < urls.length) {
-          const i = cursor++;
-          try {
-            const blob = await window.__SSLA_PHOTO_FILE(listing, urls[i]);
-            const ext = blob.type === 'image/png' ? 'png' : 'jpg';
-            files[i] = new File([blob], String(i + 1).padStart(2, '0') + '.' + ext, { type: blob.type || 'image/jpeg' });
-          } catch (error) {
-            failed.push(i + 1);
-          }
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(6, urls.length) }, worker));
+      const {sourceUrls, urls, files, pending} = prepared || prepareSsPhotos(listing);
+      await pending;
       for (const file of files) {
         if (file) dt.items.add(file);
       }
       if (!dt.files.length) throw new Error('ფოტოები ვერ ჩამოიტვირთა');
-      if (!input.isConnected || ssGallery().length) return skipped.push('ფოტოები: ფორმა შეიცვალა; ატვირთვა გამოტოვებულია');
+      if (!input.isConnected || input.disabled || input.files?.length || ssGallery().length) return skipped.push('ფოტოები: ფორმა შეიცვალა; ატვირთვა გამოტოვებულია');
       input.files = dt.files;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1093,7 +1139,7 @@
       }
       if (count === dt.files.length && ssGallery().length === count) filled.push('ფოტოები (' + count + ')');
       else skipped.push('ფოტოები: SS-ის გალერეაში ვერ დადასტურდა (' + count + '/' + dt.files.length + ')');
-      if (failed.length) skipped.push('ფოტოები: ვერ ჩამოიტვირთა ' + failed.length + ' ფოტო');
+      if (dt.files.length < urls.length) skipped.push('ფოტოები: ვერ ჩამოიტვირთა ' + (urls.length - dt.files.length) + ' ფოტო');
       if (sourceUrls.length > urls.length) skipped.push('ფოტოები: SS-ის 15-სურათიანი ლიმიტის გამო გამოტოვებულია ' + (sourceUrls.length - urls.length) + ' ფოტო');
     } catch (error) {
       skipped.push('ფოტოები: ' + (error.message || error));
@@ -1116,6 +1162,18 @@
     return null;
   }
 
+  async function waitForSsCity(input, city) {
+    // Only fast-track a unique exact city in this input's own open list.
+    // Street results may arrive in waves and are deliberately not expedited.
+    return window.__SSLA_WAIT_STABLE(() => {
+      const list = document.getElementById(input.getAttribute('aria-controls') || input.id.replace(/-input$/, '-listbox'));
+      if (!list || input.getAttribute('aria-expanded') === 'false' || input.value !== city) return null;
+      const matches = Array.from(list.querySelectorAll('[role="option"], [id*="-option-"]'))
+        .filter(el => clean(el.innerText) === city && el.getAttribute('aria-disabled') !== 'true' && isVisibleForSsClick(el));
+      return matches.length === 1 ? matches[0] : null;
+    }, 1500, 200);
+  }
+
   async function selectReact(selector, value, label, filled, skipped, fallbackIndex = 0) {
     if (!value) return;
     const input = findSsReactInput(selector, fallbackIndex);
@@ -1133,14 +1191,15 @@
       await wait(160);
       setNativeValue(input, attempt);
       input.dispatchEvent(new InputEvent('input', { bubbles: true, data: attempt, inputType: 'insertText' }));
-      await wait(1200);
-      const option = findAutocompleteOption(attempt, label, value);
+      const city = label === 'ქალაქი' ? await waitForSsCity(input, attempt) : null;
+      if (label !== 'ქალაქი') await wait(1200);
+      const option = label === 'ქალაქი' ? city : findAutocompleteOption(attempt, label, value);
       if (option) {
         mouseClick(option);
-        await wait(400);
+        const selected = () => label === 'ქალაქი' ? ssCityConfirmed(value) : ssStreetConfirmed(value);
+        await window.__SSLA_WAIT_STABLE(selected, 400);
         input.dispatchEvent(new Event('blur', { bubbles: true }));
-        await wait(650);
-        if (label !== 'ქუჩა' || ssStreetConfirmed(value)) {
+        if (await window.__SSLA_WAIT_STABLE(selected, 1050, 250)) {
           filled.push(label);
           return;
         }
@@ -1149,6 +1208,13 @@
     input.dispatchEvent(new Event('blur', { bubbles: true }));
     skipped.push(label + ': ვარიანტი ვერ მოიძებნა/ვერ დადასტურდა (' + attempts[0] + ')');
     await wait(650);
+  }
+
+  function ssCityConfirmed(expected) {
+    const input = findSsReactInput('#react-select-2-input', 0);
+    const selected = input?.parentElement?.parentElement?.querySelector('.select__single-value, [class*="singleValue"]');
+    return !!selected && input.getAttribute('aria-expanded') !== 'true' &&
+      clean(selected.innerText) === clean(expected);
   }
 
   function ssStreetConfirmed(expected) {
@@ -1520,19 +1586,19 @@
       skipped.push('ვალუტა: ' + currency + ' არჩევა ვერ მოხერხდა');
       return;
     }
-    await wait(300);
-    const input = findActiveSsPriceInput(currency);
-    if (!input || !ssTotalSelected()) {
+    const input = await window.__SSLA_WAIT_STABLE(() => ssTotalSelected() && findActiveSsPriceInput(currency), 1500);
+    if (!input) {
       skipped.push('ფასი: აქტიური ' + currency + ' ველი ვერ დადასტურდა');
       return;
     }
     fillSsNumberInput(input, value);
-    await wait(1000);
-    const current = findActiveSsPriceInput(currency);
-    if (!current || !ssTotalSelected() || Number(current.value) !== value || !current.checkValidity()) {
-      if (current) fillSsNumberInput(current, '');
-      else if (input.isConnected) fillSsNumberInput(input, '');
-      skipped.push('ფასი: USD თანხა ვერ დადასტურდა; არ შეივსო');
+    // The input accepts a write immediately, even before SS recalculates.
+    const accepted = await window.__SSLA_WAIT_STABLE(() => {
+      const current = findActiveSsPriceInput(currency);
+      return current && ssTotalSelected() && Number(current.value) === value && current.checkValidity() && current;
+    }, 1500, 1000);
+    if (!accepted) {
+      skipped.push('შეცდომა: ფასი: USD თანხა ვერ დადასტურდა; გადაამოწმეთ ფასი და ვალუტა');
       return;
     }
     filled.push('ვალუტა: USD', 'ფასი');
@@ -2080,7 +2146,21 @@
     return r.width * r.height;
   }
 
-  function clickFeatures(listing, filled, skipped) {
+  function ssFeatureCards() {
+    const cards = new Map();
+    for (const icon of document.querySelectorAll('main span[aria-hidden="true"]')) {
+      const state = clean(icon.textContent);
+      if (state !== 'add_circle' && state !== 'check_circle') continue;
+      const card = icon.parentElement;
+      const label = clean(card.querySelector(':scope > p')?.textContent);
+      if (!label || !isVisibleForSsClick(card)) continue;
+      // A duplicate label is ambiguous. Never toggle both controls.
+      cards.set(label, cards.has(label) ? null : {card, active:state === 'check_circle'});
+    }
+    return cards;
+  }
+
+  async function clickFeatures(listing, filled, skipped) {
     const text = String([listing.description, listing.title, listing.commercialType].filter(Boolean).join(' ')).toLowerCase();
     const rules = [
       ['ავეჯი', ['ავეჯ']],
@@ -2092,9 +2172,31 @@
     ];
     const features = new Set(Object.keys(listing.features || {}).filter(label => listing.features[label])
       .map(label => label === 'ავტოფარეხი' ? 'გარაჟი' : label));
-    for (const label of features) clickOptionInSection('დამატებითი ინფორმაცია', label, label, filled, skipped);
     for (const [label, needles] of rules) {
-      if (!features.has(label) && needles.every((needle) => text.includes(needle))) clickOptionInSection('დამატებითი ინფორმაცია', label, label, filled, skipped);
+      if (needles.every((needle) => text.includes(needle))) features.add(label);
+    }
+    if (!features.size) return;
+    // Sale and rental forms expose different amenities. In particular, water
+    // and hot water are not equivalent, and clicking a selected card clears it.
+    const requested = [];
+    for (const label of features) {
+      const option = ssFeatureCards().get(label);
+      if (!option) {
+        skipped.push(label + ': SS-ზე ზუსტი ვარიანტი არ არის; გამოტოვა');
+        continue;
+      }
+      if (!option.active) mouseClick(option.card);
+      requested.push(label);
+    }
+    if (!requested.length) return;
+    let cards = ssFeatureCards();
+    for (let i=0; i<5 && requested.some(label => !cards.get(label)?.active); i++) {
+      await wait(80);
+      cards = ssFeatureCards();
+    }
+    for (const label of requested) {
+      if (cards.get(label)?.active) filled.push(label);
+      else skipped.push(label + ': SS-ზე მონიშვნა ვერ დადასტურდა');
     }
   }
 
@@ -2268,7 +2370,7 @@
   window.__korterVrListingAssistantV0520 = true;
   document.getElementById('kv-listing-assistant')?.remove();
 
-  const DRAFT_KEY = 'ssListingAssistantDraft';
+  const { saveDraft, getDraft } = window.__SSLA_DRAFT;
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const host = location.hostname;
@@ -2449,53 +2551,6 @@
     }
   }
 
-  async function storageGet(key) {
-    let shared = null;
-    if (globalThis.chrome?.storage?.local) {
-      try { shared = await new Promise((resolve) => chrome.storage.local.get([key], (data) => resolve(data[key] || null))); } catch {}
-    }
-    let local = null;
-    try { local = JSON.parse(localStorage.getItem(key) || 'null'); } catch {}
-    return newestDraft(shared, local);
-  }
-
-  async function storageSet(key, value) {
-    if (globalThis.chrome?.storage?.local) {
-      await new Promise((resolve) => {
-        if (value === null || value === undefined) chrome.storage.local.remove([key], resolve);
-        else chrome.storage.local.set({ [key]: value }, resolve);
-      });
-    }
-    if (value === null || value === undefined) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
-  }
-
-  function newestDraft(a, b) {
-    if (!a) return b || null;
-    if (!b) return a || null;
-    return draftTime(b) > draftTime(a) ? b : a;
-  }
-
-  function draftTime(draft) {
-    const time = Date.parse(draft?.raw?.extractedAt || draft?.extractedAt || '');
-    return Number.isFinite(time) ? time : 0;
-  }
-
-  async function saveDraft(listing) {
-    if (listing && !listing.raw?.extractedAt) listing.raw = { ...(listing.raw || {}), extractedAt: new Date().toISOString() };
-    await storageSet(DRAFT_KEY, listing);
-    try { if (listing) await navigator.clipboard.writeText(JSON.stringify(listing, null, 2)); } catch {}
-  }
-
-  async function getDraft() {
-    let draft = await storageGet(DRAFT_KEY);
-    try {
-      const text = await navigator.clipboard.readText();
-      const json = JSON.parse(text);
-      if (json && (json.source || json.sourceUrl || json.listing)) draft = newestDraft(draft, json.listing || json);
-    } catch {}
-    return draft || null;
-  }
 
   async function extractAndSave() {
     try {
@@ -2523,10 +2578,10 @@
     status(draft ? summary(draft) + '\n\n' + JSON.stringify(draft, null, 2).slice(0, 2500) : 'Draft არ არის შენახული');
   }
 
-  let fillingKorter = false;
+  let fillingForm = false;
   async function fillFromDraft() {
-    if (fillingKorter) return;
-    fillingKorter = isKorter;
+    if (fillingForm) return;
+    fillingForm = true;
     try {
       if (!isCreatePage()) throw new Error('ჯერ გახსენი Korter create ან VRGeorgia/VHome upload გვერდი.');
       const listing = await getDraft();
@@ -2537,7 +2592,7 @@
     } catch (error) {
       status('შეცდომა: ' + (error.message || error), 'error');
     } finally {
-      fillingKorter = false;
+      fillingForm = false;
     }
   }
 
@@ -3392,7 +3447,10 @@
     await ensureKorterCategory(listing, filled, skipped);
     // Only prepare files here. Dispatch still requires the final form and gallery checks.
     const photos = korterImagePreviewCount() ? null : prepareKorterPhotos(listing, sourceImageLimit(listing, 30));
-    await wait(700);
+    await window.__SSLA_WAIT_STABLE(() => {
+      const city = document.querySelector('input[name="custom.geoObjectSearch"]');
+      return city && isVisible(city) && !city.disabled && city;
+    }, 1200, 250);
     const citySelected = await fillKorterCity(listing.location || 'თბილისი', filled, skipped);
     const korterAddress = resolveKorterMappedAddress(listing);
     const houseNumber = normalizeKorterHouseNumber(listing.houseNumber || houseNumberFromStreet(listing.street));
@@ -3402,8 +3460,9 @@
     } else if (streetSelected) {
       // Let Korter refresh its map-backed house-number index after the street
       // autocomplete is committed; otherwise a valid number can be rejected.
-      await wait(1800);
-      await fillKorterHouseNumber(houseNumber, filled, skipped);
+      const automatic = houseNumber && await window.__SSLA_WAIT_STABLE(() => korterHasHouseNumber(houseNumber), 1800, 300);
+      if (automatic) filled.push('სახლის ნომერი: ' + houseNumber);
+      else await fillKorterHouseNumber(houseNumber, filled, skipped);
     } else if (houseNumber) {
       skipped.push('სახლის ნომერი: ქუჩის დადასტურებას ელოდება');
     }
@@ -3444,9 +3503,7 @@
     if (price) {
       if (korterPriceMatches(price)) filled.push('ფასი: ' + price.amount + ' ' + price.currency);
       else {
-        const input = findKorterControl(['price'], ['ფასი']);
-        if (input && !input.disabled) setField(input, '');
-        skipped.push('შეცდომა: ფასი/ვალუტა საბოლოო გადამოწმებაზე შეიცვალა; ფასი გასუფთავდა');
+        skipped.push('შეცდომა: ფასი/ვალუტა საბოლოო გადამოწმებაზე შეიცვალა; გადაამოწმეთ თანხა');
       }
     }
     collectKorterValidationErrors(skipped);
@@ -3495,15 +3552,13 @@
 
   async function fillKorterPrice(listing, skipped) {
     const price = korterPriceForListing(listing);
-    let { input, choices } = korterPriceControls();
+    const { input, choices } = korterPriceControls();
     if (!input || input.disabled) {
       skipped.push('ფასი: ველი ვერ მოიძებნა ან გამორთულია');
       return null;
     }
-    // Clear before switching currency: the portal may convert a retained amount.
-    setField(input, '');
     if (!price) {
-      skipped.push('ფასი: წყაროს USD თანხა ვერ დადასტურდა; ველი ცარიელია');
+      skipped.push('ფასი: წყაროს USD თანხა ვერ დადასტურდა; გამოტოვა');
       return null;
     }
     const target = choices.filter(el => clean(el.textContent) === price.currency);
@@ -3511,20 +3566,32 @@
       skipped.push('შეცდომა: ფასი: ' + price.currency + ' ვალუტის კონტროლი ვერ დადასტურდა; თანხა არ ჩაიწერა');
       return null;
     }
-    if (target[0].getAttribute('data-selected') !== 'true') mouseClick(target[0]);
-    await wait(250);
-    ({ input, choices } = korterPriceControls());
-    const active = choices.filter(el => el.getAttribute('data-selected') === 'true');
-    if (!input || input.disabled || active.length !== 1 || clean(active[0].textContent) !== price.currency) {
+    const previousAmount = input.value;
+    const previousCurrency = choices.filter(el => el.getAttribute('data-selected') === 'true');
+    if (target[0].getAttribute('data-selected') !== 'true') {
+      // The portal converts any retained amount on switch.
+      setField(input, '');
+      mouseClick(target[0]);
+    }
+    const ready = await window.__SSLA_WAIT_STABLE(() => {
+      const controls = korterPriceControls();
+      const active = controls.choices.filter(el => el.getAttribute('data-selected') === 'true');
+      return active.length === 1 && clean(active[0].textContent) === price.currency &&
+        controls.input && !controls.input.disabled && !controls.input.readOnly && controls.input;
+    }, 1500, 200);
+    if (!ready) {
+      const current = korterPriceControls();
+      const active = current.choices.filter(el => el.getAttribute('data-selected') === 'true');
+      if (previousAmount && current.input === input && !input.value && !input.disabled && !input.readOnly &&
+          previousCurrency.length === 1 && active.length === 1 && active[0] === previousCurrency[0]) {
+        setField(input, previousAmount);
+      }
       skipped.push('შეცდომა: ფასი: ' + price.currency + ' ვალუტა არ შენარჩუნდა; თანხა არ ჩაიწერა');
       return null;
     }
-    setField(input, String(price.amount));
-    await wait(250);
-    if (!korterPriceMatches(price)) {
-      const current = korterPriceControls().input;
-      if (current && !current.disabled) setField(current, '');
-      skipped.push('შეცდომა: ფასი/ვალუტა ვერ დადასტურდა; ფასი გასუფთავდა');
+    setField(ready, String(price.amount));
+    if (!await window.__SSLA_WAIT_STABLE(() => korterPriceMatches(price), 1200, 300)) {
+      skipped.push('შეცდომა: ფასი/ვალუტა ვერ დადასტურდა; გადაამოწმეთ თანხა');
       return null;
     }
     return price;
@@ -4348,8 +4415,8 @@
   }
 
   async function retryKorterPhotos() {
-    if (fillingKorter || !photoRetry) return;
-    fillingKorter = true;
+    if (fillingForm || !photoRetry) return;
+    fillingForm = true;
     try {
       const listing = await getDraft();
       if (!isKorterCreate() || !listing || !photoRetry || photoSignature(listing) !== photoRetry.signature ||
@@ -4363,7 +4430,7 @@
       status([...filled, ...skipped].join('\n'), skipped.length ? 'warning' : 'success');
     } catch (error) {
       status('შეცდომა: ' + error.message, 'error');
-    } finally { fillingKorter = false; }
+    } finally { fillingForm = false; }
   }
 
   function prepareKorterPhotos(listing, max) {
@@ -4421,7 +4488,6 @@
           '; ატვირთვა არ დაწყებულა. სცადეთ ხელახლა (' + failed.join(', ') + ')');
         return;
       }
-      if (!findKorterPhotoTarget()) return skipped.push('ფოტოები: ფოტოების ატვირთვის ველი ვერ მოიძებნა');
       const expectedCount = files.length;
       const upload = await sendKorterPhotos(files, listing.sourceListingId);
       skipped.push(...korterPhotoWarnings());
@@ -4596,6 +4662,7 @@
     while (previous.size < files.length) {
       const target = findKorterPhotoTarget();
       const gallery = korterGalleryState();
+      if (!target && !previous.size) return {ok:false, count:gallery.count, detail:'ფოტოების ატვირთვის ველი ვერ მოიძებნა'};
       if (Date.now() >= deadline) return {ok:false, count:gallery.count, detail:'ატვირთვის დრო ამოიწურა'};
       const id = clean(document.getElementById('externalId')?.value);
       if (!isKorterCreate() || !target || (id && sourceId && id !== clean(sourceId)) ||
@@ -4611,22 +4678,26 @@
         target.input.files = dt.files;
         target.input.dispatchEvent(new Event('change', { bubbles: true }));
       } else dispatchKorterPhotoDrop(target.drop, dt);
-      const result = await waitForKorterImageUpload(previous, previous.size + batch.length, files.length, deadline);
+      const result = await waitForKorterImageUpload(previous, previous.size + batch.length, files.length, deadline, id);
       if (!result.ok) return result;
       previous = result.keys;
     }
     return { ok:true, count:previous.size };
   }
 
-  async function waitForKorterImageUpload(previous, expected, total, deadline) {
+  async function waitForKorterImageUpload(previous, expected, total, deadline, initialId) {
     let lastProgress = Date.now();
     let highWater = previous.size;
     let displayed = -1;
     let stableSince = 0;
+    let stableKeys;
     while (true) {
       const gallery = korterGalleryState();
       const { count, keys, errors } = gallery;
       if (!isKorterCreate()) return { ok:false, count, detail:'Korter-ის ფორმა დაიხურა' };
+      if (initialId && clean(document.getElementById('externalId')?.value) !== initialId) {
+        return {ok:false, count, detail:'განცხადების ID შეიცვალა; ატვირთვა შეჩერდა'};
+      }
       if (errors && count + errors >= expected) return { ok: false, count, detail: 'საიტმა უარყო ' + errors + ' ფოტო' };
       if (gallery.total > expected || gallery.duplicate) return { ok: false, count, detail: 'გალერეაში ზედმეტი ან დუბლირებული ფოტოა' };
       if (count > highWater) { highWater = count; lastProgress = Date.now(); }
@@ -4636,6 +4707,10 @@
       }
       if (count === expected) {
         if ([...previous].some(key => !keys.has(key))) return {ok:false, count, detail:'გალერეა შეიცვალა'};
+        if (stableKeys && [...stableKeys].some(key => !keys.has(key))) {
+          return {ok:false, count, detail:'გალერეა შეიცვალა'};
+        }
+        stableKeys = keys;
         if (!stableSince) stableSince = Date.now();
         if (Date.now() - stableSince >= (expected === total ? 1000 : 500)) return { ok:true, keys };
       } else stableSince = 0;
@@ -4718,7 +4793,8 @@
   }
 
   function summary(l) {
-    const korter = resolveKorterMappedAddress(l);
+    const showMappings = isVrSourceName(l.source);
+    const korter = showMappings ? resolveKorterMappedAddress(l) : null;
     const korterStatus = korter?.mapping
       ? (/^observed[_ ]autocomplete/i.test(clean(korter.mapping.status)) ? 'matched / Korter autocomplete' : (korter.mapping.status || 'matched'))
       : 'unmatched';
@@ -4733,9 +4809,11 @@
       'სართული: ' + (l.floor || '-') + '/' + (l.totalFloors || '-'),
       'სტატუსი: ' + (l.buildingStatus || '-'),
       'მისამართი: ' + (l.address?.raw || l.addressText || [l.location, l.district, l.street, l.houseNumber].filter(Boolean).join(', ') || '-'),
-      'SS ქუჩა: ' + (l.address?.ssStreet ? l.address.ssStreet + ' (' + (l.address.ssStreetStatus || '-') + ')' : '- (' + (l.address?.ssStreetStatus || 'missing_source_street') + ')'),
-      'MyHome ქუჩა: ' + (l.address?.myhomeStreet ? l.address.myhomeStreet + ' (' + (l.address.myhomeStreetStatus || '-') + ')' : '- (' + (l.address?.myhomeStreetStatus || 'missing_source_street') + ')'),
-      'Korter ქუჩა: ' + (korter?.mapping ? korter.mapping.korterAddress + ' (' + korterStatus + ')' : '- (unmatched)'),
+      ...(showMappings ? [
+        'SS ქუჩა: ' + (l.address?.ssStreet ? l.address.ssStreet + ' (' + (l.address.ssStreetStatus || '-') + ')' : '- (' + (l.address?.ssStreetStatus || 'missing_source_street') + ')'),
+        'MyHome ქუჩა: ' + (l.address?.myhomeStreet ? l.address.myhomeStreet + ' (' + (l.address.myhomeStreetStatus || '-') + ')' : '- (' + (l.address?.myhomeStreetStatus || 'missing_source_street') + ')'),
+        'Korter ქუჩა: ' + (korter?.mapping ? korter.mapping.korterAddress + ' (' + korterStatus + ')' : '- (unmatched)')
+      ] : []),
       'ფოტოები: ' + (l.images?.length || 0)
     ].join('\n');
   }
@@ -5246,7 +5324,7 @@
   window.__myhomeListingAssistantV0520 = true;
   document.getElementById('myhome-listing-assistant')?.remove();
 
-  const DRAFT_KEY = 'ssListingAssistantDraft';
+  const { saveDraft, getDraft } = window.__SSLA_DRAFT;
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
 
@@ -5300,54 +5378,15 @@
   function statusMode(text, workingPattern) { return window.__SSLA_LOG_UI.statusMode(text, workingPattern); }
   function escapeHtml(value) { return String(value).replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch])); }
 
-  async function storageGet(key) {
-    let shared = null;
-    if (globalThis.chrome?.storage?.local) {
-      try { shared = await new Promise((resolve) => chrome.storage.local.get([key], (data) => resolve(data[key] || null))); } catch {}
-    }
-    let local = null;
-    try { local = JSON.parse(localStorage.getItem(key) || 'null'); } catch {}
-    return newestDraft(shared, local);
-  }
-  async function storageSet(key, value) {
-    if (globalThis.chrome?.storage?.local) {
-      await new Promise((resolve) => {
-        if (value === null || value === undefined) chrome.storage.local.remove([key], resolve);
-        else chrome.storage.local.set({ [key]: value }, resolve);
-      });
-    }
-    if (value === null || value === undefined) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
-  }
-  function draftTime(draft) {
-    const raw = draft?.raw?.extractedAt || draft?.extractedAt || '';
-    const time = Date.parse(raw);
-    return Number.isFinite(time) ? time : 0;
-  }
-  function newestDraft(a, b) {
-    if (!a) return b || null;
-    if (!b) return a || null;
-    return draftTime(b) > draftTime(a) ? b : a;
-  }
-  async function saveDraft(listing) {
-    if (listing && !listing.raw?.extractedAt) listing.raw = { ...(listing.raw || {}), extractedAt: new Date().toISOString() };
-    await storageSet(DRAFT_KEY, listing);
-    try { if (listing) await navigator.clipboard.writeText(JSON.stringify(listing, null, 2)); } catch {}
-  }
-  async function getDraft() {
-    let draft = await storageGet(DRAFT_KEY);
-    try {
-      const json = JSON.parse(await navigator.clipboard.readText());
-      if (json && (json.source === 'ss.ge' || json.source === 'myhome.ge' || json.sourceUrl || json.listing)) draft = newestDraft(draft, json.listing || json);
-    } catch {}
-    return draft || null;
-  }
   async function previewDraft() {
     const draft = await getDraft();
     status(draft ? summary(draft) + '\n\n' + JSON.stringify(draft, null, 2).slice(0, 2600) : 'Draft არ არის შენახული. ჯერ SS/MyHome listing-ზე დააჭირე “განცხადების აღება”.');
   }
   function summary(listing) {
-    return ['წყარო: ' + (listing.source || '-'), 'ID: ' + (listing.sourceListingId || '-'), 'სათაური: ' + (listing.title || '-'), 'ფასი: ' + (listing.priceUsd || '-') + ' USD / ' + (listing.priceGel || '-') + ' GEL', 'ფართი: ' + (listing.houseAreaM2 || '-') + ' მ2', 'ოთახები: ' + (listing.rooms || '-') + ', საძინებელი: ' + (listing.bedrooms || '-'), 'სტატუსი: ' + (listing.buildingStatus || '-'), 'მისამართი: ' + [listing.location, listing.raw?.addressRaw || [listing.street, listing.houseNumber].filter(Boolean).join(' ')].filter(Boolean).join(', '), 'ფოტოები: ' + (listing.images?.length || 0)].join('\n');
+    const street = listing.raw?.addressRaw || [listing.street, listing.houseNumber].filter(Boolean).join(' ');
+    const includesCity = street.split(',').some(part => clean(part) === clean(listing.location));
+    const address = [!includesCity && listing.location, street].filter(Boolean).join(', ');
+    return ['წყარო: ' + (listing.source || '-'), 'ID: ' + (listing.sourceListingId || '-'), 'სათაური: ' + (listing.title || '-'), 'ფასი: ' + (listing.priceUsd || '-') + ' USD / ' + (listing.priceGel || '-') + ' GEL', 'ფართი: ' + (listing.houseAreaM2 || '-') + ' მ2', 'ოთახები: ' + (listing.rooms || '-') + ', საძინებელი: ' + (listing.bedrooms || '-'), 'სტატუსი: ' + (listing.buildingStatus || '-'), 'მისამართი: ' + address, 'ფოტოები: ' + (listing.images?.length || 0)].join('\n');
   }
 
   async function extractMyHomeAndSave() {
@@ -5909,8 +5948,7 @@
     clickMyHomeFeatures(listing, filled, skipped);
     await setImages(listing, filled, skipped);
     if (price && !verifyMyHomeUsdPrice(price)) {
-      writeMyHomePrice(findInputByLabel('სრული ფასი'), '');
-      skipped.push('შეცდომა: USD ფასი საბოლოო გადამოწმებაზე შეიცვალა; გასუფთავდა');
+      skipped.push('შეცდომა: USD ფასი საბოლოო გადამოწმებაზე შეიცვალა; გადაამოწმეთ თანხა და ვალუტა');
     } else if (price) filled.push('ფასი: ' + price + ' USD');
     return { filled, skipped };
   }
@@ -6012,26 +6050,40 @@
     }
     let input = findInputByLabel('სრული ფასი');
     if (!input || input.disabled) { skipped.push('ფასი: ველი ვერ მოიძებნა ან გამორთულია'); return null; }
-    if (myHomePriceCurrency(input) !== '$') {
+    const previous = input.value;
+    const currency = myHomePriceCurrency(input);
+    if (clean(previous) && !currency) {
+      skipped.push('ფასი: არსებული ვალუტა ვერ დადასტურდა; გამოტოვა');
+      return null;
+    }
+    if (currency !== '$') {
       const usd = myHomePriceControls(input)?.usd;
       if (!usd) { skipped.push('ფასი: USD ვალუტა ვერ დადასტურდა; გამოტოვა'); return null; }
-      writeMyHomePrice(input, '');
+      // Leave the original amount in place until USD is confirmed. MyHome
+      // may convert it on toggle; replace that conversion with the source USD.
       mouseClick(usd);
-      for (let attempt = 0; attempt < 10; attempt++) {
-        await wait(120);
-        input = findInputByLabel('სრული ფასი');
-        if (myHomePriceCurrency(input) === '$') break;
-      }
     }
-    if (!input || myHomePriceCurrency(input) !== '$') {
+    const confirmedUsd = await window.__SSLA_WAIT_STABLE(() => {
+      const field = findInputByLabel('სრული ფასი');
+      return field && !field.disabled && !field.readOnly && myHomePriceCurrency(field) === '$' && field;
+    }, 1500, 200);
+    if (!confirmedUsd) {
+      input = findInputByLabel('სრული ფასი');
+      if (input && !input.value && previous && currency && myHomePriceCurrency(input) === currency) {
+        writeMyHomePrice(input, previous);
+      }
       skipped.push('ფასი: USD ვალუტა ვერ დადასტურდა; გამოტოვა');
       return null;
     }
+    input = confirmedUsd;
+    const beforeWrite = input.value;
     writeMyHomePrice(input, amount);
-    await wait(150);
-    if (verifyMyHomeUsdPrice(amount)) return amount;
-    writeMyHomePrice(findInputByLabel('სრული ფასი'), '');
-    skipped.push('შეცდომა: USD ფასი ვერ დადასტურდა; გასუფთავდა');
+    if (await window.__SSLA_WAIT_STABLE(() => verifyMyHomeUsdPrice(amount), 1200, 300)) return amount;
+    input = findInputByLabel('სრული ფასი');
+    if (input && !input.value && beforeWrite && myHomePriceCurrency(input) === '$') {
+      writeMyHomePrice(input, beforeWrite);
+    }
+    skipped.push('შეცდომა: USD ფასი საბოლოო გადამოწმებაზე შეიცვალა; გადაამოწმეთ თანხა და ვალუტა');
     return null;
   }
 

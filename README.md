@@ -11,11 +11,15 @@ Vhome-Assistant helps transfer real-estate listing drafts between Vhome, SS.ge, 
 2. Open Setup, review the selected browsers, and click **Install**. Save unfinished work first. Setup minimizes while working. Browser windows and the Windows folder picker still need focus; avoid typing until Setup returns. Check the verified count before choosing **Finish**. For partial results, **Retry** runs only the browsers still checked.
 3. The assistant attaches to open listing tabs without reloading their pages. Use the toolbar popup to check the version and control automatic updates.
 
-For an existing installation, automatic updates normally need no Setup. Opening a newer compatible Setup offers **Background update** by default. This updates the shared files for all existing installations, without opening browser windows. Finish confirms the file update only. Browsers load the files at their next enabled update check or restart. **Install** still uses visible browser windows to add or repair the selected browsers.
+For an existing installation, automatic updates normally need no Setup. **Install** is the default and verifies the selected browsers. When compatible older files exist, **Background update** can update only the shared files without opening browser windows. It cannot restore an extension removed from a browser.
 
 This is an unpacked developer-mode installation, not a browser-store release. The target is Windows 10/11 with .NET Framework 4.8, on supported Chromium browsers. Setup detects Chrome, Edge, Brave and Opera variants. Edge is off by default. Browser rules, enterprise policy, language, Windows security prompts or changes to browser controls can prevent automated installation. Do not disable Windows security. There is no guarantee of unattended installation. The ZIP alone does not register the helper.
 
-**Repair:** run the current Setup again with the affected browsers selected. **Remove:** use the popup's uninstall control and confirm in each browser, or remove the extension through that browser's extensions page. Removing the browser extension does not delete the shared helper, files, backups or logs.
+**Repair:** select the affected browsers and click **Install**. Removing the extension from one browser leaves shared files on disk. Setup uses its bundled version or verifies a newer compatible signed release already installed, first using the local repair package and then GitHub. If neither can verify the newer release, use its matching Setup or a newer one.
+
+**Focus:** if Windows blocks the initial switch to a browser, dismiss any open dialog in that browser and choose **Retry**. **Cancel** skips that browser. Setup will not send keystrokes to a different window.
+
+**Remove:** use the popup's uninstall control and confirm in each browser, or remove the extension through that browser's extensions page. Removing the browser extension does not delete the shared helper, files, repair packages, backups or logs.
 
 ## Updates
 
@@ -35,6 +39,8 @@ The helper uses the public GitHub Releases endpoint. It validates the pinned pub
 
 ## Test and build
 
+Reliability comes before speed. For asynchronous forms, proceed only after the live control confirms a stable result. Keep the full timeout for slow responses and recheck fields that the site may recalculate. Test delayed, reverted and missing confirmations before shortening a wait. Never replay an upload just because a preview is late.
+
 On Windows with PowerShell 7, .NET Framework 4.8, Node.js 24, npm and Google Chrome:
 
 ```powershell
@@ -50,6 +56,8 @@ pwsh -File installer/Build.ps1
 The Chrome tests intercept pages with local fixtures. The Windows tests use a separate temporary signing identity and installation directory. No listing is published. Building Setup uses the existing public channel file and does not require a private key.
 
 Optional photo integration check: `node tests/korter-photos.cjs --live` downloads VHome listing 100678 and its 15 photos in a disposable profile, then forces the fallback path. The Korter destination stays simulated. This check depends on the public listing remaining available and unchanged.
+
+Optional live checks: `node tests/live-listings.cjs` reads public listings and opens previews in a disposable Chrome profile. `node tests/live-listings.cjs --ss-form 100588` checks the live SS form using VHome listing 100588 (also supports 100675 and 100678). It blocks navigation and non-GET/HEAD page requests during filling, so photo uploads are expected to fail. Neither command publishes a listing. Expired listings, login requirements or site access restrictions can prevent live checks.
 
 Optional live upgrade test: after building, run `pwsh -File tests/live-update.ps1 -From 1.0.3 -To 1.0.4`, substituting the latest public version for the target. Requires the approved older ZIP in dist, both approvals, matching permissions, Chrome for Testing and network access. It registers a temporary per-user Chrome native host for a disposable extension ID, waits for the real two-minute alarm and checks four open fixture forms, the installed version and the backup. It removes the test host and directory on exit.
 

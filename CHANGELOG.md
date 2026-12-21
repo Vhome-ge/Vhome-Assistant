@@ -1,5 +1,42 @@
 # Vhome-Assistant | Virtual Home
 
+## Setup 1.1.6 - Browser focus recovery
+
+- Offer one retry for a blocked browser window before opening a setup tab. Do not treat a focus failure as a reason to restart Opera Air.
+- Require both Windows Server 2022 and 2025 test jobs before publishing. These automated checks do not simulate every desktop or browser policy.
+
+## Setup 1.1.5 - Edge and Opera Air
+
+- Recognize Edge's Developer mode, extensions menu and list controls. Verify the selected directory and check the Details URL against the extension ID.
+- Request Opera Air accessibility after navigation and wait for renderers together. Reuse the first verified card until navigation invalidates it.
+- Add a manual Windows Server 2022/2025 test matrix without a release step.
+
+## Setup 1.1.4 - Single installation and repair
+
+- Reuse a newer signed release when repairing a browser. Distinguish a file preparation failure from a failed browser check.
+- Default to Install for selected browsers, using a single shared folder with automatic updates.
+- Avoid rewriting unchanged update helpers, verify the exact installation folder, and cache signed repair packages for offline retries.
+
+## 1.0.9 - Verify live controls before continuing
+
+- Confirm SS city and street selections after blur and recheck the address after filling. Skip dependent fields if the city is unconfirmed.
+- Wait for stable currency and price values on SS, MyHome and Korter. Recheck prices after photo handling and flag later edits.
+- Verify VHome fields after replacement and wait for a stable gallery count. Avoid overwriting manually selected photos.
+- Test late responses, temporary selections, replaced fields and gallery counter resets in Chrome.
+
+## 1.0.8 - Faster photo recovery and safer batch confirmation
+
+- Use the verified watermarked alternative immediately on a VHome CDN 404. Keep backoff on transient errors.
+- Prepare SS photos alongside form entry, preserve manual file selections, and proceed sooner on an exact, stable city option.
+- Check the listing ID and confirmed image identities during Korter gallery confirmation, including the final batch.
+
+## 1.0.7 - Draft safety and SS field checks
+
+- Protect restored VHome data, avoid concurrent fills and prevent stale drafts from returning after deletion.
+- Preserve MyHome prices when USD selection fails or the amount changes during filling.
+- Match exact SS amenity labels, check selection state and report unavailable choices. Avoid duplicate city names and irrelevant street warnings in previews.
+- Add optional live extraction and SS readback tests in a temporary browser profile.
+
 ## 1.0.6 - Korter photo recovery
 - Match VHome's watermarked fallback links beyond the first 12 photos and prepare images while filling the form.
 - Validate files before sending the gallery. Report failed photo numbers and reasons instead of silently dropping photos.

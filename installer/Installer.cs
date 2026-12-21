@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Virtual Home (Vhome.ge)")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 Virtual Home (Vhome.ge)")]
 [assembly: AssemblyProduct("Vhome-Assistant")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyVersion("1.1.6.0")]
+[assembly: AssemblyFileVersion("1.1.6.0")]
 
 namespace AssistantSetup {
     internal sealed class BrowserInfo {
@@ -92,19 +92,20 @@ namespace AssistantSetup {
                     var browser = DiscoverBrowsers().SingleOrDefault(b => b.Name.Equals(args[1], StringComparison.OrdinalIgnoreCase) && b.Supported);
                     if (browser == null) throw new InvalidOperationException("Requested compatible browser was not found.");
                     var messages = new List<string>();
-                    string id = "", error = "";
+                    string id = "", error = "", effectiveVersion = Version;
                     try {
                         var automation = new BrowserInstaller(browser, delegate(string line) { messages.Add(line); Console.WriteLine(line); });
                         if (args[0] == "--verify") id = automation.VerifyExisting();
                         else {
-                            messages.Add("Files: " + InstallFiles());
-                            var installed = automation.Install();
+                            string files = InstallFiles(messages.Add, out effectiveVersion);
+                            messages.Add("Files: " + files);
+                            var installed = automation.Install(effectiveVersion, files == "unchanged");
                             RegisterUpdater(browser, installed);
                             id = installed;
                             messages.Add("Registered signed updates for the verified extension");
                         }
                     } catch (Exception ex) { error = ex.GetType().Name + ": " + ex.Message; messages.Add(ex.ToString()); }
-                    string report = Json.Serialize(new { success = id.Length == 32 && error.Length == 0, version = Version, browser = browser.Name, target = Target, extensionId = id, error = error, steps = messages });
+                    string report = Json.Serialize(new { success = id.Length == 32 && error.Length == 0, version = effectiveVersion, browser = browser.Name, target = Target, extensionId = id, error = error, steps = messages });
                     if (args.Length > 2) File.WriteAllText(Path.GetFullPath(args[2]), report, Encoding.UTF8);
                     Console.WriteLine(report);
                     return error.Length == 0 ? 0 : 1;
@@ -149,8 +150,8 @@ namespace AssistantSetup {
             catch (ArgumentException) { return false; } catch (NotSupportedException) { return false; } catch (IOException) { return false; }
         }
 
-        internal static string InstallFiles() {
-            return ExtensionFiles.Install(Root, Payload(), Version, false);
+        internal static string InstallFiles(Action<string> report, out string effectiveVersion) {
+            return UpdateHost.PrepareSetup(Root, Payload(), Version, UpdateHost.Download, report, out effectiveVersion);
         }
 
         internal static bool CanUpdateFiles(string existing, byte[] proposed) {
@@ -170,6 +171,24 @@ namespace AssistantSetup {
             } catch (Exception) { return false; }
         }
 
+        internal static void WriteHelperFile(string path, byte[] bytes) {
+            if (File.Exists(path)) {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Update helper file is a link.");
+                if (new FileInfo(path).Length == bytes.Length && File.ReadAllBytes(path).SequenceEqual(bytes)) return;
+            }
+            // Never truncate a working helper if another browser is using it.
+            string stage = path + "." + Guid.NewGuid().ToString("N");
+            try {
+                using (var file = File.Open(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    file.Write(bytes, 0, bytes.Length);
+                if (File.Exists(path)) File.Replace(stage, path, null);
+                else File.Move(stage, path);
+            } finally {
+                if (File.Exists(stage)) File.Delete(stage);
+            }
+        }
+
         internal static void RegisterUpdater(BrowserInfo browser, string id) {
             if (!Regex.IsMatch(id ?? "", @"^[a-p]{32}\z")) throw new InvalidDataException("Invalid extension ID.");
             string name = "ge.assistant.updates." + id;
@@ -180,12 +199,15 @@ namespace AssistantSetup {
             string manifest = Path.Combine(folder, "host.json");
             using (var source = Assembly.GetExecutingAssembly().GetManifestResourceStream("Assistant.Updates.exe")) {
                 if (source == null) throw new InvalidDataException("Missing signed update helper.");
-                using (var target = File.Create(exe)) source.CopyTo(target);
+                using (var data = new MemoryStream()) {
+                    source.CopyTo(data);
+                    WriteHelperFile(exe, data.ToArray());
+                }
             }
-            File.WriteAllText(manifest, Json.Serialize(new {
+            WriteHelperFile(manifest, Encoding.UTF8.GetBytes(Json.Serialize(new {
                 name = name, description = "Vhome-Assistant signed extension updates", path = exe,
                 type = "stdio", allowed_origins = new[] { "chrome-extension://" + id + "/" }
-            }), new UTF8Encoding(false));
+            })));
             string vendor = browser.Process == "msedge" ? @"Microsoft\Edge" :
                 browser.Process == "brave" ? @"BraveSoftware\Brave-Browser" : @"Google\Chrome";
             using (var key = Registry.CurrentUser.CreateSubKey(@"Software\" + vendor + @"\NativeMessagingHosts\" + name))
@@ -321,6 +343,7 @@ namespace AssistantSetup {
             checks.Add("PASS background update only offered for older compatible files");
             SetupForm.TestFileUpdate();
             checks.Add("PASS isolated files-only update, backup, Finish, no browser installation");
+            checks.Add("PASS unchanged helper with a reader, locked replacement preserved, successful replacement after unlock");
             checks.Add("PASS embedded payload: required files, manifest name/version");
             if (Within(Path.Combine(Root, "..", "other"), Root)) throw new Exception("Traversal guard failed.");
             if (!Within(Target, Root)) throw new Exception("Expected install folder was rejected.");
@@ -368,6 +391,7 @@ namespace AssistantSetup {
                 || OperaName(@"C:\Browsers\Opera GX\opera.exe", "") != "Opera GX") throw new Exception("Opera install-family isolation failed.");
             checks.Add("PASS Opera launcher/versioned executable identity and deduplication; sibling browsers rejected");
             if (!BrowserInstaller.RequiresDirectoryVerification(air)
+                || !BrowserInstaller.RequiresDirectoryVerification(new BrowserInfo { Name = "Microsoft Edge", Process = "msedge" })
                 || !BrowserInstaller.RequiresDirectoryVerification(new BrowserInfo { Name = "Opera", Process = "opera" })
                 || !BrowserInstaller.RequiresDirectoryVerification(new BrowserInfo { Name = "Google Chrome", Process = "chrome" }))
                 throw new Exception("Verified directory selection was bypassed.");
@@ -406,6 +430,17 @@ namespace AssistantSetup {
                 || BrowserInstaller.UniqueNewTab(new[] { "old" }, new[] { "old" }) != ""
                 || BrowserInstaller.UniqueNewTab(new[] { "old" }, new[] { "old", "new-a", "new-b" }) != "") throw new Exception("Tab ownership ambiguity was accepted.");
             checks.Add("PASS cleanup ownership: exactly one new runtime ID required; existing/ambiguous tabs rejected");
+            const string edgeId = "abcdefghijklmnopabcdefghijklmnop";
+            if (BrowserInstaller.EdgeDetailsId("edge://extensions/?id=" + edgeId) != edgeId
+                || BrowserInstaller.EdgeDetailsId("edge://extensions/?id=" + edgeId + "x") != ""
+                || BrowserInstaller.EdgeDetailsId("https://extensions/?id=" + edgeId) != ""
+                || BrowserInstaller.EdgeDetailsId("edge://extensions/?id=" + edgeId + "&id=" + edgeId) != ""
+                || !BrowserInstaller.EdgeLabel("menu", "Extensions menu")
+                || !BrowserInstaller.EdgeLabel("loadUnpacked", "Load unpacked")
+                || !BrowserInstaller.EdgeLabel("details", "Details")
+                || BrowserInstaller.EdgeLabel("details", "Remove")
+                || BrowserInstaller.EdgeLabel("loadUnpacked", "Pack extension"))
+                throw new Exception("Edge management control or extension ID check failed.");
             if (!BrowserInstaller.IsManagementAddress("chrome://extensions/?id=abc", "chrome://extensions/")
                 || BrowserInstaller.IsManagementAddress("https://extensions/", "chrome://extensions/")
                 || BrowserInstaller.IsManagementAddress("chrome://extensions.evil/", "chrome://extensions/")
@@ -496,15 +531,11 @@ namespace AssistantSetup {
             updateFiles.Click += StartBackgroundUpdate;
             Controls.AddRange(new Control[] { title, browserLabel, browsers, folderLabel, folder, status, progress, log, install, close, updateFiles });
             if (offer) {
-                updateFiles.BackColor = Color.FromArgb(22, 135, 73);
-                updateFiles.ForeColor = Color.White;
-                updateFiles.FlatStyle = FlatStyle.Flat;
-                status.Text = "Background update leaves browsers untouched. Choose Install only to add or repair selected browsers; browser windows will appear.";
-                log.Text = "Background update: update shared files for all existing installations without opening browsers. No new browsers will be installed." +
-                    Environment.NewLine + "Install: add or repair the selected browsers using visible browser windows." + Environment.NewLine;
+                status.Text = "Install updates Assistant and checks the selected browsers. Browser windows may appear.";
+                log.Text = "Background update only updates files. It cannot restore a removed extension." + Environment.NewLine;
             }
-            AcceptButton = offer ? updateFiles : install; CancelButton = close;
-            if (offer) ActiveControl = updateFiles;
+            AcceptButton = install; CancelButton = close;
+            if (install.Enabled) ActiveControl = install;
             UpdateInstallState();
         }
         internal bool InstallEnabled { get { return install.Enabled; } }
@@ -512,12 +543,25 @@ namespace AssistantSetup {
             string root = Path.Combine(Path.GetTempPath(), "VhomeTest-" + Guid.NewGuid().ToString("N"));
             var dir = Directory.CreateDirectory(Path.Combine(root, "extension"));
             var file = Path.Combine(dir.FullName, "manifest.json");
+            var helper = Path.Combine(root, "test-helper.bin");
+            byte[] first = new byte[] { 1, 2 }, second = new byte[] { 3, 4 };
+            Program.WriteHelperFile(helper, first);
+            using (File.Open(helper, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                Program.WriteHelperFile(helper, first);
+                try { Program.WriteHelperFile(helper, second); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (!File.ReadAllBytes(helper).SequenceEqual(first)) throw new Exception("Locked helper was overwritten.");
+            }
+            Program.WriteHelperFile(helper, second);
+            if (!File.ReadAllBytes(helper).SequenceEqual(second)) throw new Exception("Helper replacement failed.");
             var data = Program.Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(Program.ValidatePayload(Program.Payload())["manifest.json"]));
             data["version"] = "0.0.1";
             data["name"] = ExtensionFiles.Prefix + "0.0.1";
             File.WriteAllText(file, Program.Json.Serialize(data));
             using (var form = new SetupForm(root)) {
-                if (form.AcceptButton != form.updateFiles) throw new Exception("Files-only update not offered.");
+                if (form.AcceptButton != form.install || form.Controls.OfType<ComboBox>().Any())
+                    throw new Exception("Setup should default to a single shared browser install.");
                 var handle = form.Handle;
                 form.StartBackgroundUpdate(form.updateFiles, EventArgs.Empty);
                 var clock = Stopwatch.StartNew();
@@ -545,6 +589,10 @@ namespace AssistantSetup {
                     form.BrowserBoxes.Add(box);
                 }
                 var confirmed = new List<BrowserInfo> { selected[0], selected[2] };
+                form.DisplayResult(selected, new List<BrowserInfo>(), false, 0, false, "Check connection.");
+                if (form.status.Text != "No browsers attempted. Check connection." || !form.SelectedBrowsers().SequenceEqual(selected)
+                        || !form.InstallEnabled || form.install.Text != "Retry")
+                    throw new Exception("Preparation error was presented as failed browser installs.");
                 form.DisplayResult(selected, confirmed, false, 1, false);
                 if (form.status.Text != "Setup finished: 2/3 verified. Not verified: Opera."
                     || !form.SelectedBrowsers().SequenceEqual(new[] { selected[1] })
@@ -568,7 +616,7 @@ namespace AssistantSetup {
             Activate();
             if (!busy) close.Focus();
         }
-        internal void DisplayResult(List<BrowserInfo> selected, List<BrowserInfo> confirmed, bool canceled, int cleanupPending, bool show) {
+        internal void DisplayResult(List<BrowserInfo> selected, List<BrowserInfo> confirmed, bool canceled, int cleanupPending, bool show, string preparationError = null, string verifiedVersion = null) {
             var missing = selected.Except(confirmed).ToList();
             bool success = AllVerified(selected.Count, confirmed.Count, canceled);
             if (missing.Count > 0) {
@@ -586,7 +634,10 @@ namespace AssistantSetup {
             browsers.Enabled = !success;
             UpdateInstallState();
             AcceptButton = close;
-            string summary = BatchSummary(selected.Count, missing.Select(b => b.Name).ToArray(), canceled);
+            string summary = preparationError == null ? BatchSummary(selected.Count, missing.Select(b => b.Name).ToArray(), canceled)
+                : "No browsers attempted. " + preparationError;
+            if (confirmed.Count > 0 && verifiedVersion != null && verifiedVersion != Program.Version)
+                summary = "Assistant " + verifiedVersion + ": " + summary;
             status.ForeColor = success ? Color.FromArgb(18, 112, 65) : Color.FromArgb(150, 60, 0);
             Write(summary);
             if (cleanupPending != 0) log.AppendText("Some setup tabs were left open for safety." + Environment.NewLine);
@@ -594,7 +645,7 @@ namespace AssistantSetup {
             ShowResultWindow();
             try {
                 notification.Visible = true;
-                notification.ShowBalloonTip(5000, Program.ExtensionName, summary, success ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                notification.ShowBalloonTip(5000, ExtensionFiles.Prefix + (verifiedVersion ?? Program.Version), summary, success ? ToolTipIcon.Info : ToolTipIcon.Warning);
             } catch (System.ComponentModel.Win32Exception) { /* The visible result remains available without a tray. */ }
         }
         private void UpdateInstallState() {
@@ -606,6 +657,16 @@ namespace AssistantSetup {
             if (InvokeRequired) { Invoke(new Action<string>(Write), message); return; }
             status.Text = message;
             log.AppendText(DateTime.Now.ToString("HH:mm:ss") + "  " + message + Environment.NewLine);
+        }
+        private bool RetryBrowserFocus(string name) {
+            return (bool)Invoke(new Func<bool>(delegate {
+                ShowResultWindow();
+                var choice = MessageBox.Show(this, "Windows could not activate " + name +
+                    ". Close any open dialog in that browser, then choose Retry. Cancel skips this browser.",
+                    "Switch to " + name, MessageBoxButtons.RetryCancel, MessageBoxIcon.Information);
+                WindowState = FormWindowState.Minimized;
+                return choice == DialogResult.Retry;
+            }));
         }
         private bool ConfirmAirRestart() {
             return (bool)Invoke(new Func<bool>(delegate {
@@ -647,6 +708,7 @@ namespace AssistantSetup {
             thread.Start();
         }
         private void StartInstall(object sender, EventArgs args) {
+            if (busy) return;
             var selected = SelectedBrowsers();
             if (selected.Count == 0) { Write("No browsers selected"); return; }
             updateFiles.Visible = false;
@@ -662,23 +724,26 @@ namespace AssistantSetup {
                 var results = new List<object>();
                 var confirmed = new List<BrowserInfo>();
                 int cleanupPending = 0;
+                string effectiveVersion = Program.Version, preparationError = null;
+                bool prepared = false;
                 try {
                     Write("Preparing extension files");
-                    string backup = Program.InstallFiles();
+                    string backup = Program.InstallFiles(Write, out effectiveVersion);
+                    prepared = true;
                     if (!String.IsNullOrEmpty(backup) && backup != "unchanged") Write("Previous files backed up: " + backup);
                     foreach (var browser in selected) {
                         if (cancelRequested) throw new OperationCanceledException();
-                        var automation = new BrowserInstaller(browser, line => Write(browser.Name + ": " + line), delegate { return cancelRequested; }, ConfirmAirRestart);
+                        var automation = new BrowserInstaller(browser, line => Write(browser.Name + ": " + line), delegate { return cancelRequested; }, ConfirmAirRestart, RetryBrowserFocus);
                         try {
                             Write(browser.Name + ": installing");
                             Write(browser.Name + ": browser executable: " + browser.Exe);
-                            string id = automation.Install();
+                            string id = automation.Install(effectiveVersion, backup == "unchanged");
                             Program.RegisterUpdater(browser, id);
                             Write(browser.Name + ": signed update helper registered");
                             results.Add(new { browser = browser.Name, success = true, extensionId = id, error = "", developerModeInitially = automation.InitialDeveloperMode, openedTabs = automation.OpenedTabs, closedTabs = automation.ClosedTabs, cleanupWarnings = automation.CleanupWarnings.ToArray() });
                             confirmed.Add(browser);
                             if (automation.CleanupWarnings.Count > 0) cleanupPending++;
-                            Write(browser.Name + ": verified " + Program.Version);
+                            Write(browser.Name + ": verified " + effectiveVersion);
                         } catch (OperationCanceledException) { throw; }
                         catch (Exception ex) {
                             string error = ex.GetType().Name + ": " + ex.Message;
@@ -688,17 +753,26 @@ namespace AssistantSetup {
                         }
                     }
                 } catch (OperationCanceledException) { Write("Canceled. Prepared files were retained; nothing was removed."); }
-                catch (Exception ex) { Write("Not installed / not verified: " + ex.Message); }
+                catch (Exception ex) {
+                    if (!prepared) preparationError = ex.Message;
+                    Write("Setup stopped: " + ex.Message);
+                }
                 finally {
                     Invoke(new Action(delegate {
-                        DisplayResult(selected, confirmed, cancelRequested, cleanupPending, true);
+                        DisplayResult(selected, confirmed, cancelRequested, cleanupPending, true, preparationError, effectiveVersion);
                         try {
                             if (logPath.Length == 0 && Directory.Exists(Program.Root)) {
                                 string logs = Path.Combine(Program.Root, "logs");
                                 if (!Directory.Exists(logs) || (File.GetAttributes(logs) & FileAttributes.ReparsePoint) == 0) {
                                     Directory.CreateDirectory(logs);
                                     logPath = Path.Combine(logs, "setup-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + ".txt");
-                                    File.WriteAllText(Path.Combine(logs, "setup-last-result.json"), Program.Json.Serialize(new { setupVersion = Program.SetupVersion, extensionVersion = Program.Version, reportedWindowsVersion = Environment.OSVersion.VersionString, uiCulture = System.Globalization.CultureInfo.CurrentUICulture.Name, is64BitProcess = Environment.Is64BitProcess, startedUtc = started.ToString("o"), completedUtc = DateTime.UtcNow.ToString("o"), selectedBrowsers = selected.Select(b => b.Name).ToArray(), results = results }), Encoding.UTF8);
+                                    File.WriteAllText(Path.Combine(logs, "setup-last-result.json"), Program.Json.Serialize(new {
+                                        setupVersion = Program.SetupVersion, bundledVersion = Program.Version, extensionVersion = prepared ? effectiveVersion : null,
+                                        preparationError = preparationError, reportedWindowsVersion = Environment.OSVersion.VersionString,
+                                        uiCulture = System.Globalization.CultureInfo.CurrentUICulture.Name, is64BitProcess = Environment.Is64BitProcess,
+                                        startedUtc = started.ToString("o"), completedUtc = DateTime.UtcNow.ToString("o"),
+                                        selectedBrowsers = selected.Select(b => b.Name).ToArray(), results = results
+                                    }), Encoding.UTF8);
                                 }
                             }
                             if (logPath.Length > 0) File.WriteAllText(logPath, log.Text, Encoding.UTF8);
@@ -739,6 +813,8 @@ namespace AssistantSetup {
                 var install = root.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button), new PropertyCondition(AutomationElement.NameProperty, "Install")));
                 var boxes = Boxes(root);
                 if (install == null || boxes.Count == 0) throw new InvalidOperationException("Setup controls are missing.");
+                if (root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox)) != null)
+                    throw new InvalidOperationException("Unexpected version selector.");
                 installEnabled = install.Current.IsEnabled;
                 var initial = boxes.Select(b => new { browser = b.Current.Name, enabled = b.Current.IsEnabled, isChecked = Checked(b) }).ToArray();
                 var detected = Program.DiscoverBrowsers();
@@ -830,6 +906,10 @@ namespace AssistantSetup {
         private readonly List<object> accessibilityProbes = new List<object>();
         private readonly Func<bool> canceled;
         private readonly Func<bool> confirmAirRestart;
+        private readonly Func<string, bool> retryFocus;
+        private sealed class FocusFailure : Exception {
+            internal FocusFailure(string message) : base(message) { }
+        }
         private readonly List<TabLease> ownedTabs = new List<TabLease>();
         private readonly List<string> bootstrapFiles = new List<string>();
         internal readonly List<string> CleanupWarnings = new List<string>();
@@ -839,7 +919,10 @@ namespace AssistantSetup {
         private bool cleaningUp;
         private IntPtr ownedChooserWindow;
         private bool chooserOpenedHere;
-        internal BrowserInstaller(BrowserInfo value, Action<string> write, Func<bool> cancel = null, Func<bool> restartConsent = null) { browser = value; report = write; canceled = cancel ?? delegate { return false; }; confirmAirRestart = restartConsent; }
+        internal BrowserInstaller(BrowserInfo value, Action<string> write, Func<bool> cancel = null, Func<bool> restartConsent = null, Func<string, bool> focusConsent = null) {
+            browser = value; report = write; canceled = cancel ?? delegate { return false; };
+            confirmAirRestart = restartConsent; retryFocus = focusConsent;
+        }
         private void CheckCanceled() {
             if (cleaningUp || !canceled()) return;
             var dialog = FolderDialog();
@@ -957,7 +1040,8 @@ namespace AssistantSetup {
         internal string Diagnose(bool openPage = false, bool showDetails = false) {
             string navigationError = "";
             if (openPage) { try { OpenExtensionsPage(); } catch (Exception ex) { navigationError = ex.Message; } }
-            handle = BrowserWindow();
+            // Air may expose the verified renderer but no native tab strip.
+            if (!openPage || navigationError.Length > 0) handle = BrowserWindow();
             if (handle == IntPtr.Zero) {
                 var frames = new List<object>();
                 EnumWindows(delegate(IntPtr candidate, IntPtr extra) {
@@ -1081,8 +1165,51 @@ namespace AssistantSetup {
         }
         private AutomationElement ById(AutomationElement node, string id) {
             if (node == null) return null;
+            if (node == root && browser.Process == "msedge" &&
+                (id == "devMode" || id == "loadUnpacked" || id == "backButton" || id == "closeButton"))
+                return EdgeControl(id);
             var condition = new PropertyCondition(AutomationElement.AutomationIdProperty, id);
             return (node == root ? PageRoot() : node).FindFirst(TreeScope.Descendants, condition);
+        }
+        // Edge uses different switch IDs and exposes some actions only by name.
+        // Never resolve them against the browser toolbar or an ordinary web page.
+        private string EdgeAddress() {
+            var bar = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "view_1017"));
+            if (!IsNativeAddressField(bar)) return "";
+            string value = ((ValuePattern)bar.GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
+            return IsManagementAddress(value, "edge://extensions/") ? value : "";
+        }
+        internal static string EdgeDetailsId(string address) {
+            return Regex.Match(address ?? "", @"^edge://extensions/?\?id=([a-p]{32})\z").Groups[1].Value;
+        }
+        private AutomationElement EdgeDocument() {
+            if (EdgeAddress().Length == 0) return null;
+            return root.FindAll(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document),
+                new PropertyCondition(AutomationElement.AutomationIdProperty, "RootWebArea")))
+                .Cast<AutomationElement>().Where(e => !e.Current.IsOffscreen).SingleOrDefault();
+        }
+        internal static bool EdgeLabel(string id, string label) {
+            string text = (label ?? "").Trim().ToLowerInvariant();
+            switch (id) {
+                case "menu": return text == "extensions menu" || text == "меню расширений";
+                case "loadUnpacked": return text == "load unpacked" || text == "загрузить распакованное расширение";
+                case "backButton": return text == "back" || text == "назад";
+                case "details": return text == "details" || text == "подробнее" || text == "сведения";
+                default: return false;
+            }
+        }
+        private AutomationElement EdgeControl(string id) {
+            if (id == "closeButton") return null;
+            var page = EdgeDocument();
+            if (page == null) return null;
+            if (id == "devMode")
+                return page.FindFirst(TreeScope.Descendants, new OrCondition(
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "dev-switch"),
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "devMode")));
+            return page.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button))
+                .Cast<AutomationElement>().Where(e => !e.Current.IsOffscreen && (EdgeLabel(id, e.Current.Name)
+                    || (id == "loadUnpacked" && e.Current.AutomationId == "loadUnpacked"))).SingleOrDefault();
         }
         private AutomationElement PageRoot() {
             if (root == null || browser.Process != "opera") return root;
@@ -1101,10 +1228,26 @@ namespace AssistantSetup {
             }, IntPtr.Zero);
             return active ?? root;
         }
-        private void FocusBrowser() {
+        private void FocusBrowser(bool allowRetry = false) {
+            CheckCanceled();
+            if (!IsMatchingBrowserFrame(handle)) throw new FocusFailure("The installation window is no longer available.");
             if (IsIconic(handle)) ShowWindow(handle, 9);
-            SetForegroundWindow(handle);
-            Wait(() => GetForegroundWindow(), value => value == handle, 2500, "Browser could not be brought to the foreground. No keys were sent.");
+            if (GetForegroundWindow() != handle && !SetForegroundWindow(handle) && GetForegroundWindow() != handle) {
+                report("Waiting for " + browser.Name + " to receive focus");
+                try { AutomationElement.FromHandle(handle).SetFocus(); }
+                catch (InvalidOperationException) { }
+                catch (ElementNotAvailableException) { }
+            }
+            try {
+                Wait(GetForegroundWindow, value => value == handle && IsMatchingBrowserFrame(value), 2500,
+                    "Windows did not give " + browser.Name + " focus. Bring it to the front and retry. No keys were sent.");
+            } catch (InvalidOperationException ex) {
+                // Only retry before opening a tab. Never resume input on an unknown page.
+                if (!allowRetry || retryFocus == null || !retryFocus(browser.Name)) throw new FocusFailure(ex.Message);
+                FocusBrowser();
+                if (FolderDialog() != null) throw new FocusFailure("A browser folder dialog is still open. It was left untouched.");
+                return;
+            }
             root = AutomationElement.FromHandle(handle);
         }
         private void Keys(string keys) {
@@ -1113,7 +1256,7 @@ namespace AssistantSetup {
         private void KeysToWindow(IntPtr window, string keys) {
             CheckCanceled();
             if (window == IntPtr.Zero || (window != handle && window != ownedChooserWindow) || GetForegroundWindow() != window)
-                throw new InvalidOperationException("The verified input window lost focus. No keys were sent.");
+                throw new FocusFailure("The verified input window lost focus. No keys were sent.");
             var events = Chord(keys);
             if (SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(NativeInput))) != events.Length) {
                 var releases = events.Where(e => (e.data.keyboard.flags & 2) != 0).ToArray();
@@ -1129,16 +1272,25 @@ namespace AssistantSetup {
                     root = AutomationElement.FromHandle(handle);
                     if (FolderDialog() != null) throw new InvalidOperationException("A pre-existing browser folder chooser is open. It was left untouched; close it before retrying setup.");
                     recoverable = true;
-                    FocusBrowser();
-                    if (!IsBrowserWindow(handle)) {
+                    FocusBrowser(true);
+                    bool airWithoutTabs = browser.IsOperaAir && !IsBrowserWindow(handle);
+                    string priorAddress = "";
+                    if (airWithoutTabs) {
                         Keys("^l");
-                        Wait(() => AutomationElement.FocusedElement, IsNativeAddressField, 5000, "The Air window did not expose a verified native address field. No text was entered.");
+                        var field = Wait(() => AutomationElement.FocusedElement, IsNativeAddressField, 5000, "The Air window did not expose a verified native address field. No text was entered.");
+                        priorAddress = ((ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
                         report("Air native navigation surface verified despite delayed document accessibility");
                     }
-                    RequestAccessibility();
                     var before = NativeTabs().Select(TabKey).ToArray();
                     Keys("^t");
-                    try {
+                    if (airWithoutTabs && before.Length == 0 && !String.IsNullOrEmpty(priorAddress)) {
+                        // Air exposes the focused omnibox even when native tabs are missing.
+                        // Require a transition from a populated bar. No tab lease without an ID.
+                        Wait(() => AutomationElement.FocusedElement, field => GetForegroundWindow() == handle &&
+                            IsNativeAddressField(field) && ((ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern)).Current.Value == "",
+                            4000, "Air did not focus a new, empty address bar. No URL was entered.");
+                        CleanupWarning("Air did not expose tab IDs; the new setup tab will be left open.");
+                    } else try {
                         string key = Wait(() => UniqueNewTab(before, NativeTabs().Select(TabKey)), value => value.Length > 0, 4000, "The new setup tab could not be identified safely.");
                         ownedTabs.Add(new TabLease { Window = handle, Key = key });
                     } catch (InvalidOperationException ex) { CleanupWarning(ex.Message); }
@@ -1179,7 +1331,6 @@ namespace AssistantSetup {
                 return found;
             }, value => value != IntPtr.Zero, 20000, "The browser did not expose the uniquely identified setup window.");
             FocusBrowser();
-            RequestAccessibility();
             var timer = Stopwatch.StartNew();
             var tab = NativeTabs().Where(item => (item.Current.Name ?? "").Contains(token)).ToArray();
             while (tab.Length == 0 && timer.ElapsedMilliseconds < 2500) {
@@ -1202,7 +1353,16 @@ namespace AssistantSetup {
             if (!Automation.Compare(AutomationElement.FocusedElement, address)) throw new InvalidOperationException("Address focus changed. Navigation was not submitted.");
             Keys("{ENTER}");
             RequestAccessibility();
-            Wait(() => { root = AutomationElement.FromHandle(handle); return ById(root, "devMode"); }, value => value != null, 20000, "The extension management controls did not load after verified URL entry.");
+            bool menuOpened = false;
+            Wait(() => {
+                root = AutomationElement.FromHandle(handle);
+                var developer = ById(root, "devMode");
+                if (developer == null && browser.Process == "msedge" && !menuOpened) {
+                    var menu = EdgeControl("menu");
+                    if (menu != null && menu.Current.IsEnabled) { Invoke(menu); menuOpened = true; }
+                }
+                return developer;
+            }, value => value != null, 20000, "The extension management controls did not load after verified URL entry.");
         }
         private static NativeInput[] UnicodeInput(string value) {
             var input = new List<NativeInput>();
@@ -1366,15 +1526,7 @@ namespace AssistantSetup {
                     UIntPtr ignored;
                     IntPtr requested = SendMessageTimeout(child, 0x003D, IntPtr.Zero, new IntPtr(1), 2, 1000, out ignored);
                     accessibilityProbes.Add(new { handle = child.ToInt64(), delivered = requested != IntPtr.Zero, error = requested == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0, result = ignored.ToUInt64() });
-                    if (requested != IntPtr.Zero) {
-                        var timer = Stopwatch.StartNew();
-                        AutomationElement candidate;
-                        do {
-                            candidate = AutomationElement.FromHandle(child);
-                            if (candidate.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "devMode")) != null) break;
-                            Thread.Sleep(100);
-                        } while (timer.ElapsedMilliseconds < 1500);
-                    }
+                    // NavigateToManagement polls all visible providers under one deadline.
                 }
                 return true;
             }, IntPtr.Zero);
@@ -1399,7 +1551,27 @@ namespace AssistantSetup {
             if (element != null && element.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) return ((TogglePattern)pattern).Current.ToggleState == ToggleState.On;
             throw new InvalidOperationException("Browser switch state cannot be verified.");
         }
+        private List<ExtensionCard> EdgeCards() {
+            var page = EdgeDocument();
+            if (page == null || EdgeDetailsId(EdgeAddress()).Length > 0)
+                throw new InvalidOperationException("The Edge extensions list is not active.");
+            var cards = new List<ExtensionCard>();
+            foreach (AutomationElement item in page.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem))) {
+                var children = item.FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition).Cast<AutomationElement>().ToList();
+                var texts = children.Where(e => e.Current.ControlType == ControlType.Text).Select(e => e.Current.Name).ToList();
+                string name = texts.SingleOrDefault(text => ExtensionFiles.VersionOf(text) != null);
+                if (name == null) continue;
+                var buttons = children.Where(e => e.Current.ControlType == ControlType.Button).ToList();
+                var toggle = buttons.SingleOrDefault(e => (bool)e.GetCurrentPropertyValue(AutomationElement.IsTogglePatternAvailableProperty));
+                var details = buttons.SingleOrDefault(e => EdgeLabel("details", e.Current.Name));
+                if (toggle == null || details == null) throw new InvalidOperationException("Edge extension controls are incomplete.");
+                cards.Add(new ExtensionCard { Name = name, Version = ExtensionFiles.VersionOf(name), Id = DetailIdFromTexts(texts), Toggle = toggle, Details = details });
+            }
+            return cards;
+        }
         private List<ExtensionCard> RawCards() {
+            if (browser.Process == "msedge") return EdgeCards();
             var items = PageRoot().FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition).Cast<AutomationElement>().ToList();
             var cards = new List<ExtensionCard>();
             for (int i = 0; i < items.Count; i++) {
@@ -1448,6 +1620,7 @@ namespace AssistantSetup {
             return result;
         }
         private string ReadDetailsId() {
+            if (browser.Process == "msedge") return EdgeDetailsId(EdgeAddress());
             var page = PageRoot();
             var document = page.Current.ControlType == ControlType.Document ? page : ById(page, "viewManager") ?? ById(page, "RootWebArea") ?? page;
             if (document == null) return "";
@@ -1485,7 +1658,7 @@ namespace AssistantSetup {
             return result;
         }
         internal static bool RequiresDirectoryVerification(BrowserInfo target) {
-            return target.Process == "chrome" || target.Process == "opera";
+            return target.Process == "chrome" || target.Process == "opera" || target.Process == "msedge";
         }
         private void SelectFolder() {
             var dialog = Wait(FolderDialog, value => value != null, 7000, "Extension folder chooser did not appear.");
@@ -1629,8 +1802,13 @@ namespace AssistantSetup {
             Invoke(card.Details);
             bool matched = false;
             try {
-                matched = Wait(() => PageRoot().FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition).Cast<AutomationElement>()
-                    .Any(el => Program.ExactInstallPath(el.Current.Name) || Program.ExactInstallPath(el.Current.HelpText)), value => value, 4000, "Installed extension source path was not confirmed.");
+                matched = Wait(() => {
+                    bool edge = browser.Process == "msedge";
+                    if (edge && EdgeDetailsId(EdgeAddress()) != card.Id) return false;
+                    var page = edge ? EdgeDocument() : PageRoot();
+                    return page != null && page.FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition).Cast<AutomationElement>()
+                        .Any(el => Program.ExactInstallPath(el.Current.Name) || Program.ExactInstallPath(el.Current.HelpText));
+                }, value => value, 4000, "Installed extension source path was not confirmed.");
             } catch (InvalidOperationException) {
                 matched = false;
                 var observed = PageRoot().FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition).Cast<AutomationElement>()
@@ -1641,11 +1819,13 @@ namespace AssistantSetup {
             }
             return matched;
         }
-        internal string Install() {
-            try { return InstallCore(); }
+        internal string Install(string version, bool unchanged) {
+            try { return InstallCore(version, unchanged); }
             finally { CloseOpenedTabs(); }
         }
-        private string InstallCore() {
+        private string InstallCore(string version, bool unchanged) {
+            string expectedName = ExtensionFiles.Prefix + version;
+            var expectedVersion = new System.Version(version);
             if (!browser.Supported) throw new InvalidOperationException("Unsupported browser.");
             report("Browser executable: " + browser.Exe);
             report("Opening " + browser.Name + " in its existing profile");
@@ -1656,26 +1836,41 @@ namespace AssistantSetup {
             if (!ToggleOn(developer)) { Invoke(developer); Wait(() => ToggleOn(ById(root, "devMode")), value => value, 3000, "Developer mode did not turn on."); }
             Wait(() => ById(root, "loadUnpacked"), value => value != null, 5000, "Load unpacked control is unavailable.");
             var previous = Cards();
-            if (previous.Any(c => { System.Version version; return System.Version.TryParse(c.Version, out version) && version > new System.Version(Program.Version); }))
+            if (previous.Any(c => { System.Version found; return System.Version.TryParse(c.Version, out found) && found > expectedVersion; }))
                 throw new InvalidOperationException("A newer Assistant is present in this browser. Installing an older release was refused.");
-            var before = new HashSet<string>(Cards().Select(c => c.Id), StringComparer.Ordinal);
-            report("Loading " + Program.ExtensionName);
-            if (FolderDialog() == null) { Invoke(ById(root, "loadUnpacked")); chooserOpenedHere = true; }
-            SelectFolder();
-            var candidates = Wait(() => Cards().Where(c => c.Name == Program.ExtensionName).ToList(), value => value.Count > 0, 10000, "Assistant did not appear in the extension list.");
-            candidates = candidates.OrderBy(c => before.Contains(c.Id) ? 1 : 0).ToList();
+            var before = new HashSet<string>(previous.Select(c => c.Id), StringComparer.Ordinal);
             string chosen = null;
-            foreach (var candidate in candidates) {
-                var current = Cards().Single(c => c.Id == candidate.Id);
-                if (VerifyPath(current)) { chosen = candidate.Id; break; }
+            if (unchanged) {
+                bool first = true;
+                foreach (var card in previous.Where(c => c.Name == expectedName)) {
+                    var current = first ? card : Cards().Single(c => c.Id == card.Id && c.Name == expectedName);
+                    first = false;
+                    if (VerifyPath(current)) {
+                        chosen = card.Id;
+                        report("Existing " + expectedName + " verified at the install path; no reload needed.");
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) {
+                report("Loading " + expectedName);
+                if (FolderDialog() == null) { Invoke(ById(root, "loadUnpacked")); chooserOpenedHere = true; }
+                SelectFolder();
+                var candidates = Wait(() => Cards().Where(c => c.Name == expectedName).ToList(), value => value.Count > 0, 10000, "Assistant did not appear in the extension list.");
+                bool first = true;
+                foreach (var candidate in candidates.OrderBy(c => before.Contains(c.Id) ? 1 : 0)) {
+                    var current = first ? candidate : Cards().Single(c => c.Id == candidate.Id && c.Name == expectedName);
+                    first = false;
+                    if (VerifyPath(current)) { chosen = candidate.Id; break; }
+                }
             }
             if (chosen == null) throw new InvalidOperationException("Extension version appeared, but its install path was not verified. No existing assistants were disabled.");
-            var installed = Cards().Single(c => c.Id == chosen);
+            var installed = Cards().Single(c => c.Id == chosen && c.Name == expectedName);
             if (!ToggleOn(installed.Toggle)) { Invoke(installed.Toggle); Wait(() => ToggleOn(Cards().Single(c => c.Id == chosen).Toggle), value => value, 3000, "Assistant is not enabled."); }
             report("Verified extension version, source folder and enabled state");
             foreach (var old in previous.Where(c => c.Id != chosen).ToList()) {
                 System.Version oldVersion;
-                if (System.Version.TryParse(old.Version, out oldVersion) && oldVersion > new System.Version(Program.Version)) {
+                if (System.Version.TryParse(old.Version, out oldVersion) && oldVersion > expectedVersion) {
                     report("A newer Assistant is present; it was left unchanged");
                     continue;
                 }

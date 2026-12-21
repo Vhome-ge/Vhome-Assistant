@@ -21,6 +21,25 @@ class UpdateTest {
     }
     static void Main(string[] args) {
         string root = args[0], version = Channel.Version, repo = Channel.Repository;
+        if (args.Length == 3) {
+            // Opt-in live test with two published packages in a new, isolated root.
+            if (Directory.Exists(root)) throw new Exception("Use an empty, new test path.");
+            var older = File.ReadAllBytes(args[1]);
+            var newer = File.ReadAllBytes(args[2]);
+            string from = Path.GetFileNameWithoutExtension(args[1]).Substring(ExtensionFiles.Prefix.Length);
+            string to = Path.GetFileNameWithoutExtension(args[2]).Substring(ExtensionFiles.Prefix.Length);
+            string used;
+            Check(UpdateHost.PrepareSetup(root,newer,to,null,Console.WriteLine,out used) == "" && used == to, "clean install");
+            bool prevented = false;
+            try { ExtensionFiles.Install(root,older,from,false); }
+            catch (InvalidOperationException ex) { prevented = ex.Message.Contains("Downgrade was refused"); }
+            Check(prevented, "reproduced old installer refusal");
+            Check(UpdateHost.PrepareSetup(root,older,from,UpdateHost.Download,Console.WriteLine,out used) == "unchanged" && used == to, "signed repair from GitHub");
+            Check(UpdateHost.PrepareSetup(root,older,from,null,Console.WriteLine,out used) == "unchanged" && used == to, "offline repair from verified cache");
+            Check(Directory.GetDirectories(root).Length == 1 && Directory.Exists(Path.Combine(root,"extension")), "one shared installation after repair");
+            Check(ExtensionFiles.Validate(newer,to).All(p=>File.ReadAllBytes(Path.Combine(root,"extension",p.Key)).SequenceEqual(p.Value)), "no newer files overwritten");
+            return;
+        }
         Check(ExtensionFiles.VersionOf("Vhome-Assistant-" + version) == version, "new extension name");
         Check(ExtensionFiles.VersionOf("Assistant - 0.6.83") == "0.6.83", "legacy extension name");
         Check(ExtensionFiles.VersionOf("Assistant - notes") == null &&
@@ -101,6 +120,43 @@ class UpdateTest {
         Check(run().Contains("reload"), "already updated by another browser");
         request.installed = version;
         Check(run().Contains("current"), "same version not installed twice");
+        var legacy = "0.6.84";
+        byte[] bundled;
+        using (var ms = new MemoryStream()) {
+            using (var archive = new System.IO.Compression.ZipArchive(ms,System.IO.Compression.ZipArchiveMode.Create,true))
+                foreach (var pair in content) {
+                    var bytes = pair.Key == "manifest.json" ? Encoding.UTF8.GetBytes(Json.Serialize(old)) : pair.Value;
+                    using (var stream = archive.CreateEntry(pair.Key).Open()) stream.Write(bytes,0,bytes.Length);
+                }
+            bundled = ms.ToArray();
+        }
+        string effective;
+        Func<string,int,byte[]> offline = (url,limit) => { throw new IOException("Offline"); };
+        Check(UpdateHost.PrepareSetup(root,bundled,legacy,offline,Console.WriteLine,out effective) == "unchanged" && effective == version, "auto-updated files reused offline");
+        string cache = Path.Combine(root,"repair.pkg");
+        var damaged = File.ReadAllBytes(cache);
+        damaged[damaged.Length-1] ^= 1;
+        File.WriteAllBytes(cache,damaged);
+        Reject(()=>UpdateHost.PrepareSetup(root,bundled,legacy,offline,Console.WriteLine,out effective), "damaged cache cannot authorize repair");
+        Func<string,int,byte[]> pinned = (url,limit) => {
+            var prefix = "https://github.com/" + repo + "/releases/download/v" + version + "/";
+            if (url == prefix+"assistant.json") return descriptor;
+            if (url == prefix+ExtensionFiles.Prefix+version+".zip") return source;
+            throw new Exception("Unexpected repair request");
+        };
+        descriptor = Encoding.UTF8.GetBytes(Json.Serialize(bad));
+        Reject(()=>UpdateHost.PrepareSetup(root,bundled,legacy,pinned,Console.WriteLine,out effective), "unsigned repair refused");
+        descriptor = index;
+        source = (byte[])zip.Clone();
+        source[10] ^= 1;
+        Reject(()=>UpdateHost.PrepareSetup(root,bundled,legacy,pinned,Console.WriteLine,out effective), "corrupt repair download refused");
+        Check(File.ReadAllBytes(file).SequenceEqual(content["manifest.json"]), "repair failures preserve installed version");
+        source = zip;
+        Check(UpdateHost.PrepareSetup(root,bundled,legacy,pinned,Console.WriteLine,out effective) == "unchanged" && effective == version, "repair refreshes invalid cache from pinned release");
+        File.Delete(Path.Combine(target,"popup.html"));
+        Check(Directory.Exists(UpdateHost.PrepareSetup(root,bundled,legacy,offline,Console.WriteLine,out effective)) &&
+              content.All(p=>File.ReadAllBytes(Path.Combine(target,p.Key)).SequenceEqual(p.Value)), "repair restores missing file and backs up old folder");
+        Check(UpdateHost.PrepareSetup(root,zip,version,offline,Console.WriteLine,out effective) == "unchanged", "matching installer is idempotent");
         Reject(()=>ExtensionFiles.Install(root,zip,version,true), "replay protection");
         request.action = "other";
         Reject(()=>run(), "unknown request");
