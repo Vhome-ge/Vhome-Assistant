@@ -22,8 +22,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("Virtual Home (Vhome.ge)")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 Virtual Home (Vhome.ge)")]
 [assembly: AssemblyProduct("Vhome-Assistant")]
-[assembly: AssemblyVersion("1.1.6.0")]
-[assembly: AssemblyFileVersion("1.1.6.0")]
+[assembly: AssemblyVersion(AssistantSetup.Channel.Version + ".0")]
+[assembly: AssemblyFileVersion(AssistantSetup.Channel.Version + ".0")]
 
 namespace AssistantSetup {
     internal sealed class BrowserInfo {
@@ -39,7 +39,7 @@ namespace AssistantSetup {
 
     internal static class Program {
         internal const string Version = Channel.Version;
-        internal const string SetupVersion = Channel.SetupVersion;
+        internal const string SetupVersion = Version;
         internal const string ExtensionName = ExtensionFiles.Prefix + Version;
         internal static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Assistant");
         internal static readonly string LegacyTarget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Assistant", "extension");
@@ -482,7 +482,7 @@ namespace AssistantSetup {
         internal SetupForm() : this(Program.Root) {}
         private SetupForm(string root) {
             updateRoot = root;
-            Text = Program.ExtensionName + " - Setup " + Program.SetupVersion;
+            Text = Program.ExtensionName + " - Setup";
             Font = new Font("Segoe UI", 10);
             ClientSize = new Size(700, 550);
             MinimumSize = new Size(650, 530);

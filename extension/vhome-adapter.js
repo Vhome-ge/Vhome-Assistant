@@ -118,10 +118,15 @@
     return type;
   }
 
-  async function fill(listing, media) {
+  async function fill(listing, media, review) {
     const main = document.querySelector('main');
     if (!main || !location.pathname.startsWith('/upload')) throw new Error('VHome: ატვირთვის ფორმა ვერ მოიძებნა');
     const filled = [], skipped = [], fields = [];
+    // Opening the next accordion can unmount the current fields.
+    const checks = [];
+    async function reviewSection() {
+      await review.verify({filled, skipped, fields}, checks.splice(0));
+    }
     function record(name, expected, actual, ok, detail = '') {
       fields.push({ field: name, expected, actual, status: ok ? 'confirmed' : 'unfilled', detail });
       (ok ? filled : skipped).push(ok ? name + (present(actual) ? ': ' + actual : '') : name + ': ' + (detail || 'ვერ დადასტურდა'));
@@ -174,6 +179,11 @@
       const confirmed = !!await confirmField(root, aliases, value);
       const actual = fieldGroup(root, aliases)?.control.value ?? '';
       record(name, value, actual, confirmed);
+      if (confirmed) checks.push({
+        label:name, expected:value, find:() => fieldGroup(root, aliases)?.control,
+        matches:el => sameValue(el.value, value),
+        repair:name === 'ფასი' ? null : setValue
+      });
       return confirmed;
     }
     async function clearChoice(root, label, name) {
@@ -227,6 +237,13 @@
       // Some VHome chips provide no ARIA-selected state. The click was delivered,
       // but without a reliable DOM state this is an orange verification item, not a fatal error.
       record(name, value, value, !!confirmed, 'მონიშვნა ხელით შესამოწმებელია');
+      if (confirmed) checks.push({
+        label:name, expected:value, matches:selected,
+        find:() => {
+          const live = label ? choiceGroup(root, label) : root;
+          return live && [...live.querySelectorAll('button,input')].find(el => visible(el) && sameChoice(el, value) && selected(el));
+        }
+      });
       return !!confirmed;
     }
     async function syncToggle(root, target, enabled, name) {
@@ -273,6 +290,7 @@
     const deal = text(listing.dealType);
     await choose(root, 'გარიგების ტიპი', /ქირ/.test(deal) ? 'ქირავდება' : deal, 'გარიგების ტიპი');
     await choose(root, 'ქონების ტიპი', propertyOf(listing), 'ქონების ტიპი');
+    await reviewSection();
     if (/დღიურ/.test(deal)) filled.push('ქირავდება დღიურად: ამ საიტზე ველი არ არის / არ მოითხოვება');
 
     function mapAutocompleteOptions(search) {
@@ -649,6 +667,7 @@
       filled.push('საკონტაქტო მონაცემები: შენარჩუნებულია');
     }
 
+    await reviewSection();
     root = await section('დეტალური ინფორმაცია');
     if (root) {
       for (const [label, value] of [['ოთახების რაოდენობა', listing.rooms], ['საძინებლების რაოდენობა', listing.bedrooms], ['სველი წერტილი', listing.bathrooms]]) await choose(root, label, value);
@@ -697,6 +716,7 @@
       }
     }
 
+    await reviewSection();
     root = await section('ფოტოები');
     if (root) await uploadPhotos(root, listing, media, record);
     return { filled, skipped, fields };
@@ -737,6 +757,8 @@
       }
     }
     await Promise.all([worker(), worker(), worker()]);
+    if (errors.length) return record('ფოტოები', selectedUrls.length, photoCount(root), false,
+      'ატვირთვა არ დაწყებულა: ' + errors.join('; '));
     const transfer = new DataTransfer();
     files.filter(Boolean).forEach(file => transfer.items.add(file));
     let confirmed = false;
@@ -750,7 +772,7 @@
       confirmed = await window.__SSLA_WAIT_STABLE(() => photoCount(root) === transfer.files.length, 20000, 250);
     }
     const actual = photoCount(root);
-    record('ფოტოები', selectedUrls.length, actual, !!confirmed && actual === selectedUrls.length && !errors.length, 'ვერ დადასტურდა: ' + actual + '/' + selectedUrls.length + (errors.length ? '; ' + errors.join('; ') : ''));
+    record('ფოტოები', selectedUrls.length, actual, !!confirmed && actual === selectedUrls.length, 'ვერ დადასტურდა: ' + actual + '/' + selectedUrls.length);
     if (urls.length > 30) record('ფოტოების ლიმიტი', urls.length, actual, false, 'გამოტოვა: VHome-ის ლიმიტია 30');
   }
 

@@ -27,8 +27,18 @@ try {
     if (!$rsa.PublicOnly -or $rsa.KeySize -lt 3072) { throw 'Invalid RSA public key.' }
 } finally { $rsa.Dispose() }
 $public = [Convert]::ToBase64String($key)
-$setup = '1.1.6'
-$output = Join-Path $dist "$($manifest.name)-Setup-$setup.exe"
+$output = Join-Path $dist "$($manifest.name)-Setup.exe"
+# Existing update helpers require the original script list and ZIP filenames.
+# Use the source manifest as the single ordering for development and release.
+$panel = $manifest.content_scripts[0]
+$parts = @($panel.js | Where-Object { $_ -clike 'content/*' })
+if (!$parts.Count -or ($parts | Where-Object { $_ -cnotmatch '^content/[a-z0-9-]+\.js$' }) -or
+    ($panel.js -join ',') -cne ('address-db.js,korter-address-db.js,vhome-adapter.js,' + ($parts -join ','))) {
+    throw 'Unexpected content script paths or order.'
+}
+$bundle = ($parts | ForEach-Object { [IO.File]::ReadAllText((Join-Path $release $_)).TrimEnd() }) -join "`n`n"
+$panel.js = @('address-db.js','korter-address-db.js','vhome-adapter.js','content.js')
+$packedManifest = $manifest | ConvertTo-Json -Depth 20 -Compress
 $runtime = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 if (!(Test-Path -LiteralPath $runtime)) { $runtime = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319' }
 $files = @('manifest.json', 'background.js', 'content.js', 'vhome-adapter.js', 'address-db.js', 'korter-address-db.js', 'updates.js', 'popup.html', 'popup.js', 'vhome.png', 'LICENSE', 'NOTICE.txt')
@@ -43,7 +53,12 @@ try {
             $folder = if ($name -in 'LICENSE','NOTICE.txt') { $workspace } else { $release }
             $source = Join-Path $folder $name
             $bytes = if ($name -eq 'vhome.png') { ,([IO.File]::ReadAllBytes($source)) } else {
-                ,([Text.Encoding]::UTF8.GetBytes([IO.File]::ReadAllText($source).Replace([string][char]13 + [char]10, [string][char]10)))
+                $text = switch ($name) {
+                    'content.js' { $bundle }
+                    'manifest.json' { $packedManifest }
+                    default { [IO.File]::ReadAllText($source) }
+                }
+                ,([Text.Encoding]::UTF8.GetBytes($text.Replace([string][char]13 + [char]10, [string][char]10)))
             }
             $entry = $archive.CreateEntry($name, [IO.Compression.CompressionLevel]::NoCompression)
             $entry.LastWriteTime = [DateTimeOffset]::new(2000,1,1,0,0,0,[TimeSpan]::Zero)
@@ -60,7 +75,6 @@ namespace AssistantSetup {
         internal const string Repository = "$repo";
         internal const string PublicKey = "$public";
         internal const string Version = "$version";
-        internal const string SetupVersion = "$setup";
     }
 }
 "@ | Set-Content -Encoding ascii -LiteralPath $channelCode

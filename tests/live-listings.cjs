@@ -56,6 +56,10 @@ async function run(){
       const data=await current();
       if (String(data?.sourceListingId)!==id) throw Error((await page.locator('#'+prefix+'-status').innerText()).slice(0,150));
       assert.equal(data.source,site);
+      if(site==='vhome.ge' && id==='100678') {
+        assert.equal(data.address.ssStreet,'თამარაშვილის ქ. (ვაკე)');
+        assert.equal(data.address.houseNumber,'13ო');
+      }
       const body=await page.evaluate(()=>{
         const panel=document.querySelector('[data-ssla-panel-behavior]');
         const style=panel.style.cssText;
@@ -100,7 +104,7 @@ async function run(){
           price:document.querySelector('#create-app-price label.active input')?.value,
           totalFloors:document.querySelector('input[name="floors"]')?.value
         }));
-        console.log('SS readback',values,result.split('შეცდომა -').at(-1).slice(0,280));
+        console.log('SS readback',values,result.slice(0,280));
         assert.equal(await page.locator('input[name="totalArea"]').inputValue({timeout:2000}),String(active.houseAreaM2));
         assert.equal(await page.locator('input[name="floor"]').inputValue({timeout:2000}),String(active.floor));
         assert.equal(values.totalFloors,String(active.totalFloors));

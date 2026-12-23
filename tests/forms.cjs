@@ -8,19 +8,21 @@ const { checkMyHome, checkKorter } = require('./form-fixtures.cjs');
 const root = path.resolve(__dirname, '../extension');
 const manifest = require(path.join(root, 'manifest.json'));
 const version = manifest.version;
-const js = fs.readFileSync(path.join(root, 'content.js'), 'utf8')
+const js = manifest.content_scripts[0].js.filter(name=>name.startsWith('content/'))
+  .map(name=>fs.readFileSync(path.join(root,name),'utf8').trimEnd()).join('\n\n')
   .replace('  async function selectReact(', '  window.selectSS=selectReact; async function selectReact(')
   .replace('  async function fillKorterPrice(', '  window.priceKO=fillKorterPrice; async function fillKorterPrice(')
   .replace('  function prepareSsPhotos(', '  window.prepSS=prepareSsPhotos; window.sendSS=setImages; window.citySS=waitForSsCity; function prepareSsPhotos(')
   .replace('  function ssFeatureCards()', '  window.applyFeatures=clickFeatures; function ssFeatureCards()')
   .replace('  function korterHasStreet(', '  window.matchNumber=korterHasHouseNumber; window.applyStreet=fillKorterMappedStreet; window.fillKo=fillKorter; function korterHasStreet(')
+  .replace('  async function fillKorterHouseNumber(', '  window.applyNumber=fillKorterHouseNumber; async function fillKorterHouseNumber(')
   .replace('  function ssMappedStreet(', '  window.remap=ssMappedStreet; window.streetMatch=streetOptionMatchesExpected; function ssMappedStreet(')
   .replace('  function resolveCanonicalAddressStreet(', '  window.resolveSS=resolveCanonicalAddressStreet; function resolveCanonicalAddressStreet(')
   .replace('  async function verifyKorterFloors(', '  window.verifyFloors=verifyKorterFloors; async function verifyKorterFloors(')
   .replace('  async function fillSsPrice(', '  window.tryPrice = fillSsPrice; async function fillSsPrice(')
   .replace('  function korterPhotoWarnings()', '  window.warnings = korterPhotoWarnings; function korterPhotoWarnings()')
-  .replace('  function myHomePhotoState()', '  window.photoState = myHomePhotoState; window.photoField = findFileInput; function myHomePhotoState()')
-  .replace('  async function fillForm(listing, keepPhotos = false) {',
+  .replace('  function myHomePhotoState()', '  window.sendMH=setImages; window.photoState = myHomePhotoState; window.photoField = findFileInput; function myHomePhotoState()')
+  .replace('  async function fillForm(listing, keepPhotos = false, review) {',
     '  async function fillForm(listing, keepPhotos = false) { window.restoreCall = [listing.sourceListingId,keepPhotos]; return {filled:[],skipped:[]};');
 const draft = {source:'vhome.ge', sourceListingId:'100588', propertyType:'ბინა', dealType:'იყიდება', title:'იყიდება ბინა', location:'თბილისი', priceGel:141155, priceUsd:54500, images:['photo1','photo2']};
 const tiny = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=','base64');
@@ -62,6 +64,116 @@ async function run() {
   const browser=await chromium.launch({channel:'chrome'});
   try {
     const mh='https://statements.myhome.ge/ka/statement/create';
+    await test('Native Assistant typing and radio clicks do not disable recovery',()=>fixture(browser,mh,
+      '<input id="area"><input type="radio" id="rooms">',async p=>{
+        const result=await p.evaluate(()=>window.__SSLA_REVIEW(async review=>{
+          const el=document.querySelector('#area');
+          el.focus();
+          window.__SSLA_INSERT_TEXT(el,'32');
+          window.__SSLA_INSERT_TEXT(el,'.31');
+          el.blur();
+          document.querySelector('#rooms').click();
+          return {value:el.value,canRecover:review.canRecover(),skipped:[]};
+        }));
+        assert.equal(result.value,'32.31');
+        assert.equal(result.canRecover,true);
+      }));
+    for (const replaceFloor of ['empty','changed']) await test('MyHome late floor remount: '+replaceFloor,async()=>{
+      const state=await checkMyHome(browser,version,{...draft,floor:11},'141155',true,{slider:true,selected:'USD',hidesPrefix:true,replaceFloor});
+      assert.equal(state.floor,replaceFloor==='empty'?'11':'14');
+      assert.match(state.log,replaceFloor==='empty'?/აღდგენილია: სართული/:/შეცდომა: სართული:.*11 \/ 14/);
+      assert.equal(state.amount,'54500');
+    });
+    for (const scenario of ['accepted','remount','rejected','changed','removed','invalid','readonly','manual','navigation','draft']) {
+      await test('Final review: '+scenario,()=>fixture(browser,mh,'<input id="floor" value="11">',async p=>{
+        await p.evaluate(scenario=>{
+          let notify;
+          chrome.storage.onChanged = {
+            addListener(fn){ notify=fn; },
+            removeListener(fn){ if(fn===notify) notify=null; }
+          };
+          window.pendingReview = window.__SSLA_REVIEW(async review=>{
+            const result={filled:['floor: 11'],skipped:[],fields:[{field:'floor',status:'confirmed'}]};
+            const find=()=>document.querySelector('#floor');
+            const original=find();
+            let retries=0;
+            if(scenario==='remount') setTimeout(()=>{
+              const next=original.cloneNode();
+              next.value='';
+              original.replaceWith(next);
+            },80);
+            if(scenario==='changed') original.value='19';
+            if(scenario==='removed') original.remove();
+            if(scenario==='invalid') original.setAttribute('aria-invalid','true');
+            if(['readonly','rejected','draft','navigation'].includes(scenario)) original.value='';
+            if(scenario==='readonly') original.readOnly=true;
+            if(scenario==='navigation') history.replaceState({},'',location.pathname+'?new=1');
+            if(scenario==='draft') notify({ssListingAssistantDraft:{}},'local');
+            if(scenario==='manual') await new Promise(resolve=>window.resumeReview=resolve);
+            await review.verify(result,[{label:'floor',expected:11,find,numeric:true,repair:(el,v)=>{
+              retries++;
+              el.value=v;
+              if(scenario==='rejected') setTimeout(()=>el.value='',60);
+            }}]);
+            return {...result,retries,value:find()?.value};
+          }).then(result=>({...result,listenerRemoved:!notify}));
+        },scenario);
+        if(scenario==='manual'){
+          await p.fill('#floor','');
+          await p.locator('#floor').blur();
+          await p.evaluate(()=>window.resumeReview());
+        }
+        const result=await p.evaluate(()=>window.pendingReview);
+        const ok=['accepted','remount'].includes(scenario);
+        assert.equal(result.listenerRemoved,true);
+        assert.equal(result.retries,Number(['remount','rejected'].includes(scenario)));
+        assert.equal(result.filled.length,Number(ok));
+        assert.equal(result.skipped.length===0,ok);
+        assert.equal(result.fields[0].status,ok?'confirmed':'unfilled');
+        assert.deepEqual(result.recovered,scenario==='remount'?['floor']:[]);
+        if(scenario==='changed') assert.equal(result.value,'19');
+      }));
+    }
+    await test('Panel prioritizes failures and renders user content as text',()=>fixture(browser,mh,'<main></main>',async p=>{
+      const result=await p.evaluate(()=>{
+        const box=document.createElement('div');
+        box.innerHTML='<pre id="test-status"></pre>';
+        document.body.append(box);
+        const log=box.firstChild;
+        let mode;
+        window.__SSLA_LOG_UI.showResult({elapsedMs:1234,recovered:['floor'],filled:['<img src=x>'],
+          skipped:['შესამოწმებელია: city','შეცდომა: ვერ შეივსო: price']}, (text,state)=>{
+            mode=state;
+            log.innerHTML=window.__SSLA_LOG_UI.render(text,'test');
+          },box);
+        return {mode,text:log.textContent,collapsed:!log.querySelector('details').open,images:log.querySelectorAll('img').length};
+      });
+      assert.equal(result.mode,'error');
+      assert.match(result.text,/1\.2 წმ.*price.*city.*floor.*<img/s);
+      assert.ok(result.collapsed && !result.images);
+    }));
+    for (const portal of ['vhome','korter']) {
+      const vhome=portal==='vhome';
+      const url='https://'+portal+'.ge/property/765432';
+      const image=vhome?'https://media.vhome.ge/vrgeorgia/properties/sample.jpg':'https://storage.googleapis.com/photos/realty/sample.jpg';
+      const schema={'@type':'RealEstateListing',url,offers:{price:132000,priceCurrency:'USD'},numberOfRooms:3,image:[image]};
+      const state={layoutLandingStore:{objectId:765432,objectType:'realty',layout:{
+        price:132000,currency:'USD',roomCount:3,area:85,images:[{mediaSrc:{default:{x2:image}}}]
+      }}};
+      const html='<main><h1>იყიდება ბინა</h1>ID: 765432</main>'+(vhome
+        ? '<script type="application/ld+json">'+JSON.stringify(schema)+'</script>'
+        : '<script>window.INITIAL_STATE = {"unrelated":true}</script><script>window.INITIAL_STATE='+JSON.stringify(state)+'</script>');
+      await test(portal+' reader saves the matching USD draft and photo',()=>fixture(browser,url,html,async page=>{
+        await page.click('#kvla-extract');
+        await page.waitForFunction(()=>/Draft შენახულია|შეცდომა:/.test(document.querySelector('#kvla-status').innerText));
+        const saved=await page.evaluate(()=>window.__SSLA_DRAFT.getDraft());
+        assert.equal(saved.sourceListingId,'765432',await page.locator('#kvla-status').innerText());
+        assert.equal(saved.source,portal+'.ge');
+        assert.equal(saved.priceUsd,132000);
+        assert.equal(saved.rooms,3);
+        assert.deepEqual(saved.images,[image]);
+      }));
+    }
     for (const url of [mh,'https://vhome.ge/property/test-100588','https://korter.ge/property/create',
       'https://home.ss.ge/ka/udzravi-qoneba/create']) {
       await test(new URL(url).hostname + ' versioned panel and linked Vhome logo',()=>fixture(browser,url,'<main></main>', async p=>{
@@ -80,6 +192,59 @@ async function run() {
         await opened.close();
         assert.deepEqual(await title.boundingBox(),before);
       },true));
+    }
+    for (const mode of ['late','short','ambiguous','wrong-kind','reverted']) {
+      await test('Korter Politkovskaya #46: '+mode,()=>fixture(browser,'https://korter.ge/property/create',
+        '<input name="custom.geoObjectSearch" value="თბილისი" data-invalid="false">'+
+        '<input id="road" name="custom.geoObjectSearch" data-invalid="true" style="position:absolute;top:200px;left:80px;width:300px">'+
+        '<input name="houseNumber" data-invalid="false">',async p=>{
+          const result=await p.evaluate(async mode=>{
+            const road=document.getElementById('road');
+            const title='ანა პოლიტკოვსკაიას ქუჩა';
+            const searches=[],clicks=[],filled=[],skipped=[];
+            road.addEventListener('input',()=>{
+              document.querySelector('[role="listbox"]')?.remove();
+              if(!road.value) return;
+              searches.push(road.value);
+              if(mode==='short' && road.value===title) return;
+              setTimeout(()=>{
+                const list=document.createElement('div');
+                list.dataset.selectList='true';
+                list.setAttribute('role','listbox');
+                list.style.cssText='position:absolute;left:80px;width:300px;'+(mode==='short'?'bottom:calc(100% - 196px)':'top:226px');
+                const labels=[title.replace('ქუჩა','გამზირი')];
+                if(mode!=='wrong-kind') labels.push(mode==='short'?title.replace('ქუჩა','ქ.'):title);
+                if(mode==='ambiguous') labels.push(title);
+                for(const label of labels){
+                  const row=document.createElement('div');
+                  row.setAttribute('role','option');
+                  row.style.height='42px';
+                  row.textContent=label;
+                  const sub=document.createElement('div');
+                  sub.textContent='საბურთალო, თბილისი';
+                  row.append(sub);
+                  row.onclick=()=>{
+                    clicks.push(label);
+                    road.value=label;
+                    road.dataset.invalid='false';
+                    list.remove();
+                    if(mode==='reverted') setTimeout(()=>{road.value='';road.dataset.invalid='true';},410);
+                  };
+                  list.append(row);
+                }
+                document.body.append(list);
+              },mode==='late'?2600:60);
+            });
+            const matched=await applyStreet({mapping:{korterAddress:title}},filled,skipped);
+            if(matched) await applyNumber('46',filled,skipped);
+            return {matched,searches,clicks,number:document.querySelector('[name="houseNumber"]').value,skipped};
+          },mode);
+          const ok=['short','late'].includes(mode);
+          assert.equal(result.matched,ok,JSON.stringify(result));
+          assert.equal(result.number,ok?'46':'');
+          assert.equal(result.clicks.length,ok||mode==='reverted'?1:0);
+          if(mode==='short') assert.deepEqual(result.searches,['ანა პოლიტკოვსკაიას ქუჩა','ანა პოლიტკოვსკაიას']);
+        }));
     }
     await test('Korter repeated fill keeps confirmed map controls',()=>fixture(browser,'https://korter.ge/property/create',
       '<input name="street" data-invalid="false" value="დიმიტრი გულიას ქუჩა"><input name="houseNumber" data-invalid="false" value="1">',async p=>{
@@ -101,6 +266,30 @@ async function run() {
       const result=await p.evaluate(()=>['დიმიტრი გულიას ქუჩა','დიმიტრი გულიას მოედანი','Dimitri Gulia Street','Dimitri Gulia Square'].map(name=>resolveSS(name,'თბილისი','ორთაჭალა').ssStreet));
       assert.deepEqual(result,['გულიას ქ.','გულიას მოედ.','გულიას ქ.','გულიას მოედ.']);
     }));
+    for (const [heading,district,city,expected] of [
+      ['ქირავდება 4 ოთახიანი ახალი აშენებული ბინა ვაკეში','','თბილისი','თამარაშვილის ქ. (ვაკე)'],
+      ['იყიდება ბინა საბურთალოზე','','თბილისი','თამარაშვილის ქ. (საბურთალო)'],
+      ['იყიდება ბინა','ვაკე','თბილისი','თამარაშვილის ქ. (ვაკე)'],
+      ['იყიდება ბინა','','თბილისი',''],
+      ['იყიდება ბინა ვაკეში','საბურთალო','თბილისი',''],
+      ['საბურთალო, ბინა ვაკეში','','თბილისი',''],
+      ['იყიდება ბინა ვაკეში','','ბათუმი','']
+    ]) await test('SS district: '+[heading,district,city].join('/'),()=>fixture(browser,
+      'https://home.ss.ge/ka/udzravi-qoneba/create','<footer>ბინა ვაკეში</footer>',async p=>{
+        const result=await p.evaluate(({heading,district,city})=>remap({title:heading,location:city,
+          address:{sourceStreet:'მიხეილ თამარაშვილის გამზირი',city,district,ssStreet:'თამარაშვილის ქ. (საბურთალო)'}
+        }),{heading,district,city});
+        assert.equal(result,expected);
+      }));
+    await test('SS requires the matching district and ignores Vasil Tamarashvili',()=>fixture(browser,
+      'https://home.ss.ge/ka/udzravi-qoneba/create','<main></main>',async p=>{
+        const result=await p.evaluate(()=>[
+          window.__SSLA_SS_ADDRESS.districtStreet('ვასილ თამარაშვილის ქუჩა','თბილისი','ვაკე',''),
+          ...['თამარაშვილის ქ. (ვაკე)','თამარაშვილის ქ. (საბურთალო)','თამარაშვილის ქ.','ვასილ თამარაშვილის ქ.']
+            .map(x=>streetMatch(x,'თამარაშვილის ქ. (ვაკე)'))
+        ]);
+        assert.deepEqual(result,[null,true,false,false,false]);
+      }));
     await test('SS stale alias and similarly named streets',()=>fixture(browser,'https://home.ss.ge/ka/udzravi-qoneba/create','<main></main>',async p=>{
       const result=await p.evaluate(()=>[remap({address:{sourceStreet:'დიმიტრი გულიას ქუჩა',ssStreet:'გულიას მოედ.',city:'თბილისი'}}),
         ...['გულიას მოედ.','გულიას ქ.','ი. გურგულიას ქ.'].map(x=>streetMatch(x,'გულიას ქ.'))]);
@@ -314,6 +503,26 @@ async function run() {
         });
         assert.deepEqual(result,['თბილისი',null]);
       }));
+    for(const [portal,url] of [['SS',ssUrl],['MyHome',mh]]) {
+      await test(portal+' does not send partial galleries',()=>fixture(browser,url,
+        '<section data-test-id="add-statement-photo-upload"><input type=file multiple></section>',async p=>{
+          const result=await p.evaluate(async()=>{
+            const images=[1,2,3].map(i=>'https://media.vhome.ge/vrgeorgia/properties/test-'+i+'.jpg');
+            const input=document.querySelector('input');
+            let changes=0;
+            input.onchange=()=>changes++;
+            window.__SSLA_PHOTO_FILE=async (_,url)=>{
+              if(url===images[1])throw Error('HTTP 503');
+              return new Blob([url],{type:'image/jpeg'});
+            };
+            const filled=[],skipped=[];
+            await (window.sendSS || window.sendMH)({source:'vhome.ge',images},filled,skipped);
+            return [changes,input.files.length,filled.length,skipped.join()];
+          });
+          assert.deepEqual(result.slice(0,3),[0,0,0]);
+          assert.match(result[3],/ვერ ჩამოიტვირთა: 2/);
+        }));
+    }
     for (const manual of [false,true]) {
       await test('SS photo preparation: '+(manual?'preserve manual file':'ordered single upload'),()=>fixture(browser,ssUrl,
         '<input type="file" multiple>',async p=>{

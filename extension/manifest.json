@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Vhome-Assistant-1.0.9",
-  "version": "1.0.9",
+  "name": "Vhome-Assistant-1.1.2",
+  "version": "1.1.2",
   "author": "Virtual Home (Vhome.ge)",
   "homepage_url": "https://github.com/Vhome-ge/Vhome-Assistant",
   "icons": { "128": "vhome.png" },
@@ -49,7 +49,17 @@
         "address-db.js",
         "korter-address-db.js",
         "vhome-adapter.js",
-        "content.js"
+        "content/photos.js",
+        "content/panel.js",
+        "content/review.js",
+        "content/draft.js",
+        "content/ss-address.js",
+        "content/ss.js",
+        "content/vhome-reader.js",
+        "content/korter-reader.js",
+        "content/korter-photos.js",
+        "content/korter-vhome.js",
+        "content/myhome.js"
       ],
       "run_at": "document_idle"
     }

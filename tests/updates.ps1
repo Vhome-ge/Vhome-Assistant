@@ -23,7 +23,18 @@ if ($LASTEXITCODE) { throw 'Cannot compile test' }
 if ($LASTEXITCODE) { throw 'Update tests failed' }
 & node (Join-Path $root 'tests\host-protocol.cjs') (Join-Path $folder 'build\AssistantUpdates.exe')
 if ($LASTEXITCODE) { throw 'Native host protocol tests failed' }
-$setup = Get-ChildItem -LiteralPath $folder -Filter 'Vhome-Assistant-*-Setup-*.exe' | Select-Object -First 1
+$setup = Get-Item -LiteralPath (Join-Path $folder 'Vhome-Assistant-Setup.exe')
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $root 'extension\manifest.json') | ConvertFrom-Json
+if ($setup.VersionInfo.FileVersion -ne "$($manifest.version).0") { throw 'Installer and extension versions differ' }
+$unpacked = Join-Path $folder 'unpacked'
+Expand-Archive -LiteralPath (Join-Path $folder "$($manifest.name).zip") -DestinationPath $unpacked
+$packed = Get-Content -Raw -LiteralPath (Join-Path $unpacked 'manifest.json') | ConvertFrom-Json
+if (($packed.content_scripts[0].js -join ',') -cne 'address-db.js,korter-address-db.js,vhome-adapter.js,content.js') {
+    throw 'Bundled scripts changed: installed updaters would reject the update'
+}
+& node --check (Join-Path $unpacked 'content.js')
+if ($LASTEXITCODE) { throw 'Bundled content script is invalid' }
+Write-Host 'PASS unified installer version and compatible content bundle'
 $report = Join-Path $folder 'test.txt'
 $process = Start-Process -FilePath $setup.FullName -ArgumentList ('--self-test "'+$report+'"') -PassThru -WindowStyle Hidden -Wait
 if (!(Test-Path -LiteralPath $report) -or $process.ExitCode -gt 0) {throw 'Setup self-test failed'}

@@ -1,5 +1,26 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.1.2 - Korter address and photo confirmation
+
+- Wait for a unique, stable street suggestion. Retry with a shorter search while requiring the full mapped street after selection, before filling the house number.
+- Load offscreen gallery thumbnails for confirmation. Allow delayed batches to finish without resending them; report the pending and unsent counts on timeout.
+- For new VHome listings with missing watermarked photos, probe for media readiness for up to 90 seconds. Recheck the draft and ID before sending the files.
+
+### Also included: district-aware SS addresses and linked forms
+
+- Resolve Mikheil Tamarashvili only with a matching Tbilisi district. Check the selected SS label before filling the building number.
+- Open one or all destination forms from a saved listing. During the session, stop a linked form if another listing replaces the draft. Never fill on open.
+
+### Also included: form verification and modular site code
+
+- Check live fields after site updates. Recover eligible empty fields once and report unresolved changes first.
+- Show elapsed time, recovered fields and expandable fill details in the completion panel.
+- Split the content script into site readers, handlers and common draft, panel and photo code. Keep the existing installed package layout.
+- Reuse successfully decoded, versioned VHome WebPs across tabs in the same browser. Clear cached photos on draft changes.
+- Retry failed SS and MyHome downloads before sending the batch. Keep incomplete batches out of SS, MyHome and VHome galleries.
+- Ignore unrelated initial state scripts when reading Korter listings.
+- Use the Assistant version for Setup as well.
+
 ## Setup 1.1.6 - Browser focus recovery
 
 - Offer one retry for a blocked browser window before opening a setup tab. Do not treat a focus failure as a reason to restart Opera Air.

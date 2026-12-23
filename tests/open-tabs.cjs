@@ -7,11 +7,21 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 async function run() {
-  const [liveDir, expectedId, from, to] = process.argv.slice(2);
+  const packed = process.argv[2] === '--packed';
+  const [liveDir, expectedId, from, to] = packed ? [] : process.argv.slice(2);
   const dir = liveDir || fs.mkdtempSync(path.join(os.tmpdir(), 'vhome-open-tabs-'));
   let context;
   try {
-    if (!liveDir) fs.cpSync(path.resolve(__dirname, '../extension'), dir, { recursive: true });
+    if (packed) {
+      const source = require('../extension/manifest.json');
+      const zip = path.resolve(__dirname, '../dist', source.name + '.zip');
+      require('node:child_process').execFileSync('pwsh', ['-NoProfile','-Command',
+        'Expand-Archive -LiteralPath $env:TEST_ZIP -DestinationPath $env:TEST_EXTENSION'], {
+        windowsHide:true, env:{...process.env, TEST_ZIP:zip, TEST_EXTENSION:dir}
+      });
+      assert.ok(fs.existsSync(path.join(dir, 'content.js')));
+      assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')).version, source.version);
+    } else if (!liveDir) fs.cpSync(path.resolve(__dirname, '../extension'), dir, { recursive: true });
     const file = path.join(dir, 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
     const next = to || '9.9.9';

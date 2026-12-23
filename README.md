@@ -31,6 +31,8 @@ The helper uses the public GitHub Releases endpoint. It validates the pinned pub
 
 ## Local data and permissions
 
+- Within one browser profile, the extension worker can reuse decoded, versioned VHome WebP downloads across tabs. This memory-only cache holds at most 32 images or 24 MiB for up to five minutes. A changed or deleted draft clears it. Worker shutdown also clears it; normal browser HTTP caching is separate.
+
 - The extension uses browser storage and the clipboard to transfer drafts. Copying a listing can replace clipboard contents. Do not copy sensitive information on shared computers.
 - Site access covers listing pages and photo hosts. Uploading a draft sends the selected data and images to the destination site. No listing data is needed for GitHub update checks.
 - The debugger permission supports precise clicks for SS and Korter controls. Alarms and native messaging support update checks.
@@ -41,6 +43,8 @@ The helper uses the public GitHub Releases endpoint. It validates the pinned pub
 
 Reliability comes before speed. For asynchronous forms, proceed only after the live control confirms a stable result. Keep the full timeout for slow responses and recheck fields that the site may recalculate. Test delayed, reverted and missing confirmations before shortening a wait. Never replay an upload just because a preview is late.
 
+Edit the scripts in `extension/content/`. The source manifest loads them in order, so the development folder works unpacked. The Windows build combines them into the original `content.js` and restores the installed script list. This keeps existing update helpers compatible without changing permissions. Never edit the generated bundle.
+
 On Windows with PowerShell 7, .NET Framework 4.8, Node.js 24, npm and Google Chrome:
 
 ```powershell
@@ -48,12 +52,18 @@ npm install --ignore-scripts
 npm test
 npx playwright install chromium --no-shell
 node tests/open-tabs.cjs
+node tests/transfer.cjs
 node tests/korter-photos.cjs
 npm run test:windows
 pwsh -File installer/Build.ps1
+node tests/open-tabs.cjs --packed
 ```
 
 The Chrome tests intercept pages with local fixtures. The Windows tests use a separate temporary signing identity and installation directory. No listing is published. Building Setup uses the existing public channel file and does not require a private key.
+
+After extraction, choose one destination or all three. The Assistant opens forms in background tabs without filling or submitting them. Linked forms check the source listing and extraction time before preview or fill. After copying another listing, open fresh forms. Links are session-only: after restarting or reloading the extension, preview the current draft again.
+
+Optional transfer check: `node tests/transfer.cjs --live` opens VHome listing 100678 and the SS create page in a disposable profile, verifies Preview, then replaces the local draft to test rejection. It never clicks Fill or Publish.
 
 Optional photo integration check: `node tests/korter-photos.cjs --live` downloads VHome listing 100678 and its 15 photos in a disposable profile, then forces the fallback path. The Korter destination stays simulated. This check depends on the public listing remaining available and unchanged.
 

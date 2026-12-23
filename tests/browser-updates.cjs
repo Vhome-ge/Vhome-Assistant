@@ -27,6 +27,45 @@ test('the panel receives the bundled Vhome logo from the extension worker', asyn
   assert.equal(reads,1);
 });
 
+test('photo cache requires a matching decode, respects expiry, draft changes and private responses', async()=>{
+  const worker=fs.readFileSync(path.join(__dirname,'../extension/background.js'),'utf8');
+  let listener,changed,reads=0,now=100,policy='';
+  const runtime={id:'extension',onMessage:{addListener:f=>{listener=f;}}};
+  const sender={id:runtime.id,tab:{id:1}};
+  vm.runInNewContext(worker,{
+    chrome:{runtime,storage:{onChanged:{addListener:f=>{changed=f;}}}},
+    crypto,AbortController,btoa,Date:{now:()=>now},setTimeout:()=>1,clearTimeout(){},
+    fetch:async()=>({
+      ok:true,headers:{get:name=>name==='content-type'?'image/webp':policy},
+      arrayBuffer:async()=>Uint8Array.of(++reads).buffer
+    })
+  });
+  const url='https://media.vhome.ge/vrgeorgia/wm/v2/'+'a'.repeat(40)+'.webp';
+  const download=(src=url)=>new Promise(resolve=>listener({type:'FETCH_IMAGE_AS_DATA_URL',url:src},sender,resolve));
+  const confirm=token=>listener({type:'VHOME_PHOTO_DECODED',url,token},sender,()=>{});
+  const first=await download();
+  const second=await download();
+  assert.notEqual(first.dataUrl,second.dataUrl);
+  confirm(first.token);
+  const current=await download();
+  assert.notEqual(current.dataUrl,second.dataUrl);
+  confirm(current.token);
+  sender.tab.id=2;
+  assert.equal((await download()).dataUrl,current.dataUrl);
+  sender.tab.incognito=true;
+  assert.notEqual((await download()).dataUrl,current.dataUrl);
+  sender.tab.incognito=false;
+  now+=300001;
+  const expired=await download();
+  assert.notEqual(expired.dataUrl,current.dataUrl);
+  confirm(expired.token);
+  changed({ssListingAssistantDraft:{}},'local');
+  assert.notEqual((await download()).dataUrl,expired.dataUrl);
+  for(policy of ['private','no-store','no-cache']) assert.equal((await download()).token,undefined);
+  policy='';
+  assert.equal((await download(url+'?signed=1')).token,undefined);
+});
+
 function fixture({ enabled = true, state = 'available', tabs = 0, fail = false } = {}) {
   const storage = { autoUpdate: enabled };
   const calls = [], listeners = {}, attached = [];

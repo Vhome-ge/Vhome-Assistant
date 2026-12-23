@@ -15,7 +15,7 @@ async function run() {
   let context;
   try {
     fs.cpSync(path.resolve(__dirname, '../extension'), dir, {recursive:true});
-    const file = path.join(dir,'content.js');
+    const file = path.join(dir,'content/korter-photos.js');
     const hook = '  function korterPhotoWarnings()';
     const harness = async () => {
       const listing = (await chrome.storage.local.get('ssListingAssistantDraft')).ssListingAssistantDraft;
@@ -58,28 +58,40 @@ async function run() {
       assert.equal(Object.keys(draft.raw.photoRetries||{}).length,15);
       assert(draft.images.every(url=>url.startsWith('https://media.vhome.ge/vrgeorgia/wm/')));
     }
-    async function transfer() {
+    async function transfer(mode) {
       await page.goto(target);
       await page.locator('#kvla-fill').waitFor();
       const start = Date.now();
-      await page.evaluate(()=>{
+      await page.evaluate(mode=>{
         window.files = [];
+        window.batches = [];
         document.addEventListener('change',async event=>{
+          const previews = document.querySelectorAll('[data-is-upload-error]').length;
+          window.batches.push([window.files.length, previews, event.target.files.length]);
           for (const file of event.target.files) {
+            if (mode==='late' && file.name==='10.jpg') await new Promise(resolve=>setTimeout(resolve,32000));
             const bitmap = await createImageBitmap(file);
             window.files.push([file.name,bitmap.width,bitmap.height,file.type]);
             bitmap.close();
             const card = document.createElement('div');
             card.dataset.isUploadError = 'false';
             const img = document.createElement('img');
+            if (mode==='late' && file.name==='14.jpg') {
+              img.loading='lazy';
+              img.style.cssText='position:absolute;top:30000px;width:60px;height:40px';
+            }
             img.src = 'https://new-cdn.korter.ge/photo/'+file.name;
             card.append(img);
             document.querySelector('section').append(card);
           }
         });
         document.dispatchEvent(new Event('photo-test'));
-      });
-      await page.waitForFunction(()=>document.body.dataset.result,null,{timeout:95000});
+      },mode);
+      await page.waitForFunction(()=>document.body.dataset.result,null,{timeout:110000});
+      if(mode==='late') {
+        assert.deepEqual(await page.evaluate(()=>window.batches),[[0,0,5],[5,5,5],[10,10,5]]);
+        assert.equal(await page.locator('img[loading="eager"]').count(),1);
+      }
       const result = await page.evaluate(()=>({...JSON.parse(document.body.dataset.result),files:window.files}));
       console.log(Date.now()-start,'ms',result.files.length,'photos',result.filled,result.skipped);
       return result;
@@ -96,6 +108,7 @@ async function run() {
         if (fallback) self.backups++;
         if (self.mode==='live') return network(url,init);
         if (self.mode==='live-fallback') return fallback ? network(url,init) : new Response(null,{status:404});
+        if (self.mode==='fresh' && Date.now()-self.posted < 42000) return new Response(null,{status:404});
         if (self.mode==='outage' || (self.mode==='missing' && i===2)) return new Response(null,{status:503});
         if (self.mode==='timeout' && i===0 && n===1) {
           return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason)));
@@ -111,7 +124,7 @@ async function run() {
         return new Response(blob,{headers:{'Content-Type':'image/webp; charset=binary'}});
       };
     });
-    for (const mode of live ? ['live','live-fallback'] : ['mixed','wrong-key','timeout','missing','outage','corrupt','clean']) {
+    for (const mode of live ? ['live','live-fallback'] : ['late','fresh','mixed','wrong-key','timeout','missing','outage','corrupt','clean']) {
       console.log('Case:', mode);
       await worker.evaluate(async mode=>{
         self.mode=mode;
@@ -119,6 +132,7 @@ async function run() {
         self.backups=0;
         if (mode.startsWith('live')) {
           self.photos = (await chrome.storage.local.get('ssListingAssistantDraft')).ssListingAssistantDraft.images;
+          await chrome.storage.local.set({ssListingAssistantClearedAt:Date.now()});
           return;
         }
         const photoRetries={};
@@ -130,9 +144,11 @@ async function run() {
           self.photos.push('https://media.vhome.ge/vrgeorgia/wm/v2/'+key+'.webp');
           photoRetries['wm/'+key]=mode==='wrong-key' && i===1 ? origin.replace('test-1','test-4') : origin;
         }
-        await chrome.storage.local.set({ssListingAssistantDraft:{source:'vhome.ge',sourceListingId:'100678',images:self.photos,raw:{photoRetries}}});
+        self.posted = Date.now();
+        const postedAt = mode==='fresh' ? new Date(self.posted).toISOString() : '';
+        await chrome.storage.local.set({ssListingAssistantDraft:{source:'vhome.ge',sourceListingId:'100678',images:self.photos,raw:{photoRetries,fixture:mode,postedAt}}});
       },mode);
-      const result=await transfer();
+      const result=await transfer(mode);
       const {calls,backups}=await worker.evaluate(()=>({calls:self.calls,backups:self.backups}));
       if (mode==='missing'||mode==='outage'||mode==='corrupt') {
         assert.equal(result.files.length,0);
@@ -162,12 +178,47 @@ async function run() {
         continue;
       }
       assert.equal(result.files.length,15);
+      if(mode==='fresh') assert(backups>=15 && backups<30,'only one probe per retry round');
       assert.equal(result.skipped.length,0);
       assert(result.files.every((f,i)=>f[0]===String(i+1).padStart(2,'0')+'.jpg' && f[1]>0 && f[2]>0 && f[3]==='image/jpeg'));
       if (!live) assert(result.files.every((f,i)=>f[1]===60+i));
       if (mode==='live-fallback') assert.equal(backups,15);
       if (mode==='wrong-key') assert.equal(backups,0);
       if (mode==='timeout') assert.equal(backups,1);
+      if (mode==='clean') {
+        // Exercise the real worker and isolated content scripts across three origins.
+        for (const url of ['https://home.ss.ge/ka/udzravi-qoneba/create','https://statements.myhome.ge/ka/statement/create']) {
+          const tab=await context.newPage();
+          await tab.route('**/*',r=>r.request().url()===url ? r.fulfill({contentType:'text/html',body:'<main></main>'}) : r.abort());
+          await tab.goto(url);
+          await tab.locator('[data-ssla-panel-behavior]').waitFor();
+          const read=limit=>worker.evaluate(async({url,limit})=>{
+            const [page]=await chrome.tabs.query({url});
+            const [result]=await chrome.scripting.executeScript({
+              target:{tabId:page.id},args:[self.photos.slice(0,limit)],
+              func:async urls=>{
+                const {files}=await window.__SSLA_PHOTOS.prepareFiles({},urls);
+                return Promise.all(files.map(async f=>{
+                  const bitmap=await createImageBitmap(f);
+                  const width=bitmap.width;
+                  bitmap.close();
+                  return width;
+                }));
+              }
+            });
+            return result.result;
+          },{url,limit});
+          assert.deepEqual(await read(15),Array.from({length:15},(_,i)=>60+i));
+          assert.deepEqual(await worker.evaluate(()=>self.calls),calls);
+          if(url.includes('myhome')) {
+            await worker.evaluate(()=>chrome.storage.local.remove('ssListingAssistantDraft'));
+            assert.deepEqual(await read(1),[60]);
+            assert.equal(await worker.evaluate(()=>self.calls[0]),2);
+          }
+          await tab.close();
+        }
+        console.log('PASS 15 photos shared with SS and MyHome, original order, cache cleared on draft deletion');
+      }
       if (mode==='mixed') {
         assert.equal(backups,8);
         assert.equal(calls[4],3);

@@ -12,7 +12,7 @@ const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
 async function inject(page, version, hooks = false) {
   const release = path.resolve(__dirname, '../extension');
   for (const name of require(path.join(release, 'manifest.json')).content_scripts[0].js) {
-    if (hooks && name === 'content.js') {
+    if (hooks && ['content/korter-photos.js', 'content/korter-vhome.js'].includes(name)) {
       const content = fs.readFileSync(path.join(release, name), 'utf8')
         .replace('  async function fillKorterPrice(', '  window.testKorterPrice = fillKorterPrice;\n  async function fillKorterPrice(')
         .replace('  async function setImages(listing, filled, skipped, options', '  window.testKorterPhotos = setImages;\n  async function setImages(listing, filled, skipped, options');
@@ -57,6 +57,16 @@ async function checkMyHome(browser, version, data, initialAmount, acceptsUsd = t
       const usd = document.querySelector('#usd');
       const gel = document.querySelector('#gel');
       price.value = initialAmount;
+      if (layout.replaceFloor) {
+        const floor = document.createElement('input');
+        floor.placeholder = 'სართული';
+        document.querySelector('main').append(floor);
+        floor.addEventListener('change', () => setTimeout(() => {
+          const next = floor.cloneNode();
+          next.value = layout.replaceFloor === 'changed' ? '14' : '';
+          floor.replaceWith(next);
+        }, 65), {once:true});
+      }
       if (layout.lateEdit) price.addEventListener('change', () => {
         if (price.value === String(data.priceUsd)) setTimeout(() => { price.value = '77000'; }, 220);
       });
@@ -96,6 +106,7 @@ async function checkMyHome(browser, version, data, initialAmount, acceptsUsd = t
       unitPrice: document.querySelector('input[placeholder="კვ. ფასი"]').value,
       currency: document.querySelector('#symbol').textContent,
       switchValues: window.switchValues,
+      floor: document.querySelector('input[placeholder="სართული"]')?.value,
       log: document.querySelector('#mhla-status').textContent
     }));
   } finally { await context.close(); }
