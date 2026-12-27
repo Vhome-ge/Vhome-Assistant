@@ -31,7 +31,8 @@ The helper uses the public GitHub Releases endpoint. It validates the pinned pub
 
 ## Local data and permissions
 
-- Within one browser profile, the extension worker can reuse decoded, versioned VHome WebP downloads across tabs. This memory-only cache holds at most 32 images or 24 MiB for up to five minutes. A changed or deleted draft clears it. Worker shutdown also clears it; normal browser HTTP caching is separate.
+- Copying a listing starts up to four background downloads at once for public photos from VHome, SS, MyHome or Korter. The panel reports how many photos were verified and cached, not how many were uploaded. Fills share exact URLs and in-flight requests within a regular browser profile. Private, non-cacheable and invalid responses are not retained.
+- Photo bytes stay in memory: a 128 MiB worker cache and a small memory-only session snapshot (up to 4 MiB encoded) for worker restarts. Entries expire after five minutes by default, or according to server max-age up to 30 minutes. Changing or deleting the draft clears the cache. Missing photos are requested again at fill time. Only URLs, not image bytes, go into the saved draft and clipboard.
 
 - The extension uses browser storage and the clipboard to transfer drafts. Copying a listing can replace clipboard contents. Do not copy sensitive information on shared computers.
 - Site access covers listing pages and photo hosts. Uploading a draft sends the selected data and images to the destination site. No listing data is needed for GitHub update checks.
@@ -61,7 +62,9 @@ node tests/open-tabs.cjs --packed
 
 The Chrome tests intercept pages with local fixtures. The Windows tests use a separate temporary signing identity and installation directory. No listing is published. Building Setup uses the existing public channel file and does not require a private key.
 
-After extraction, choose one destination or all three. The Assistant opens forms in background tabs without filling or submitting them. Linked forms check the source listing and extraction time before preview or fill. After copying another listing, open fresh forms. Links are session-only: after restarting or reloading the extension, preview the current draft again.
+After extraction, choosing one destination opens its form for manual filling. “ყველას შევსება” opens the other three sites and attempts to fill each empty form once, without publishing. Yellow means pending, green means a confirmed fill, orange means review or skipped, and red means an error. Check each tab for login prompts, restored drafts or verification warnings. Refreshing does not repeat a claimed automatic fill.
+
+The optional replacement checkbox applies to one Fill All operation. It can discard work and photos restored by the destination sites. With it off, use the replacement button on a specific occupied form instead. Replacement requires a recognized site reset control and an empty form. Some sites require their own confirmation or manual clearing. A manual fill can reuse an empty tab for a new draft. Links are session-only: after restarting or reloading the extension, preview the current draft again.
 
 Optional transfer check: `node tests/transfer.cjs --live` opens VHome listing 100678 and the SS create page in a disposable profile, verifies Preview, then replaces the local draft to test rejection. It never clicks Fill or Publish.
 

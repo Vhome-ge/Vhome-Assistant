@@ -11,6 +11,8 @@ const version = manifest.version;
 const js = manifest.content_scripts[0].js.filter(name=>name.startsWith('content/'))
   .map(name=>fs.readFileSync(path.join(root,name),'utf8').trimEnd()).join('\n\n')
   .replace('  async function selectReact(', '  window.selectSS=selectReact; async function selectReact(')
+  .replace('  async function fillSsFirstWizardPage(', '  window.startSS=fillSsFirstWizardPage; async function fillSsFirstWizardPage(')
+  .replace('  function mapKorterSourceAddress(', '  window.sourceKO=mapKorterSourceAddress; function mapKorterSourceAddress(')
   .replace('  async function fillKorterPrice(', '  window.priceKO=fillKorterPrice; async function fillKorterPrice(')
   .replace('  function prepareSsPhotos(', '  window.prepSS=prepareSsPhotos; window.sendSS=setImages; window.citySS=waitForSsCity; function prepareSsPhotos(')
   .replace('  function ssFeatureCards()', '  window.applyFeatures=clickFeatures; function ssFeatureCards()')
@@ -20,10 +22,12 @@ const js = manifest.content_scripts[0].js.filter(name=>name.startsWith('content/
   .replace('  function resolveCanonicalAddressStreet(', '  window.resolveSS=resolveCanonicalAddressStreet; function resolveCanonicalAddressStreet(')
   .replace('  async function verifyKorterFloors(', '  window.verifyFloors=verifyKorterFloors; async function verifyKorterFloors(')
   .replace('  async function fillSsPrice(', '  window.tryPrice = fillSsPrice; async function fillSsPrice(')
+  .replace('  async function fillAutocomplete(', '  window.tryCity = fillAutocomplete; async function fillAutocomplete(')
+  .replace('  async function clickMyHomeFeatures(', '  window.tryAmenities = clickMyHomeFeatures; async function clickMyHomeFeatures(')
   .replace('  function korterPhotoWarnings()', '  window.warnings = korterPhotoWarnings; function korterPhotoWarnings()')
   .replace('  function myHomePhotoState()', '  window.sendMH=setImages; window.photoState = myHomePhotoState; window.photoField = findFileInput; function myHomePhotoState()')
   .replace('  async function fillForm(listing, keepPhotos = false, review) {',
-    '  async function fillForm(listing, keepPhotos = false) { window.restoreCall = [listing.sourceListingId,keepPhotos]; return {filled:[],skipped:[]};');
+    '  async function fillForm(listing, keepPhotos = false) { window.restoreCall = [listing.sourceListingId,keepPhotos]; return {filled:keepPhotos?["ფოტოები: შენარჩუნდა 2"]:[],skipped:[]};');
 const draft = {source:'vhome.ge', sourceListingId:'100588', propertyType:'ბინა', dealType:'იყიდება', title:'იყიდება ბინა', location:'თბილისი', priceGel:141155, priceUsd:54500, images:['photo1','photo2']};
 const tiny = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=','base64');
 const report = [];
@@ -64,6 +68,23 @@ async function run() {
   const browser=await chromium.launch({channel:'chrome'});
   try {
     const mh='https://statements.myhome.ge/ka/statement/create';
+    await test('SS scrolled wizard selects both exact cards and only advances after confirmation',()=>fixture(browser,
+      'https://home.ss.ge/ka/udzravi-qoneba/create',
+      '<main id="create-app-type"><p>აირჩიეთ უძრავი ქონების ტიპი</p><div><div><span class="icon-domain" aria-hidden="true">domain</span>ბინა</div><div>სახლი</div><div>აგარაკი</div></div>'+
+      '<p>აირჩიეთ გარიგების ტიპი</p><div><div><span class="icon-sell" aria-hidden="true">sell</span>იყიდება</div><div>ქირავდება</div><div>გირავდება</div></div></main>'+
+      '<button>გაგრძელება</button><button>დადასტურება</button><div style="height:2000px"></div>',async p=>{
+        const events=await p.evaluate(async()=>{
+          const events=[];
+          document.querySelectorAll('main>div>div,body>button').forEach(el=>el.onclick=()=>{
+            events.push(el.lastChild.textContent);
+            el.classList.add('selected');
+          });
+          scrollTo(0,600);
+          await startSS({propertyType:'ბინა',dealType:'იყიდება'});
+          return events;
+        });
+        assert.deepEqual(events,['ბინა','იყიდება','გაგრძელება']);
+      }));
     await test('Native Assistant typing and radio clicks do not disable recovery',()=>fixture(browser,mh,
       '<input id="area"><input type="radio" id="rooms">',async p=>{
         const result=await p.evaluate(()=>window.__SSLA_REVIEW(async review=>{
@@ -134,6 +155,22 @@ async function run() {
         if(scenario==='changed') assert.equal(result.value,'19');
       }));
     }
+    await test('Panel distinguishes address review, unsupported features and critical failures',()=>fixture(browser,mh,'<main></main>',async p=>{
+      assert.equal(await p.evaluate(()=>window.__SSLA_LOG_UI.completionMode({filled:[],skipped:[]})),'error');
+      const modes=await p.evaluate(()=>[
+        ['ქუჩა: ზუსტი MyHome ვარიანტი ვერ დადასტურდა (ნომერი: 1)','ქუჩის ნომერი: ქუჩა ვერ დადასტურდა; ნომერი არ ჩაწერილა'],
+        ['შეცდომა: Korter-მა ქუჩა საბოლოოდ ვერ დაადასტურა'],
+        ['ფასი: წყაროს USD თანხა ვერ დადასტურდა; გამოტოვა'],
+        ['ფოტოები: გალერეაში ატვირთვა ვერ დადასტურდა (7/16)'],
+        ['ფოტოები: არ არის'],
+        ['ფოტოები: ფორმაში ჩანს 15/15; სერვერზე შენახვა შესამოწმებელია'],
+        ['ფოტოები: MyHome-ის 16-სურათიანი ლიმიტით გამოტოვებულია 2','ბაღი: SS-ზე ზუსტი ვარიანტი არ არის; გამოტოვა'],
+        ['ფოტოები: შესამოწმებელია, Korter: მთავარ ფოტოზე თავად ბინა უნდა ჩანდეს.'],
+        ['ქუჩა: ვერ დადასტურდა','ვალუტა: USD არჩევა ვერ მოხერხდა'],
+        []
+      ].map(skipped=>window.__SSLA_LOG_UI.completionMode({filled:['აღწერა'],skipped})));
+      assert.deepEqual(modes,['warning','warning','error','error','error','warning','success','warning','error','success']);
+    }));
     await test('Panel prioritizes failures and renders user content as text',()=>fixture(browser,mh,'<main></main>',async p=>{
       const result=await p.evaluate(()=>{
         const box=document.createElement('div');
@@ -333,6 +370,35 @@ async function run() {
       assert.equal(await p.inputValue('input'),'test');
       assert.equal(await p.inputValue('textarea'),'');
     }));
+    await test('MyHome waits for the city, not a matching district subtitle',()=>fixture(browser,mh,
+      '<div data-test-id="add-statement-location-id"><input placeholder="მდებარეობა"><ul><li><span>ძველი თბილისი</span><span>თბილისი</span></li></ul></div>',async p=>{
+        const result=await p.evaluate(async()=>{
+          const hits=[];
+          document.querySelector('ul').onclick=e=>hits.push(e.target.closest('li').firstElementChild.innerText);
+          setTimeout(()=>document.querySelector('ul').insertAdjacentHTML('beforeend','<li><span>თბილისი</span><span>ქალაქი</span></li>'),1200);
+          const ok=await tryCity('მდებარეობა','თბილისი','ქალაქი',[],[],{variants:['თბილისი'],confirm:()=>hits.length===1});
+          return {ok,hits};
+        });
+        assert.deepEqual(result,{ok:true,hits:['თბილისი']});
+      }));
+    await test('MyHome retains delayed amenity selections without toggling existing ones',()=>fixture(browser,mh,
+      '<div data-test-id="add-statement-optional-features"><h2>სათავსო</h2>'+
+      ['ავეჯი','ელექტროენერგია','ლიფტი','დაცვა'].map(s=>'<div class="checkbox-button"><label>'+s+'</label></div>').join('')+'</div>',async p=>{
+        const result=await p.evaluate(async()=>{
+          let timer;
+          const active='myhome:luk-border-primary-col-green-100';
+          const labels=[...document.querySelectorAll('.checkbox-button')];
+          labels[2].classList.add(active);
+          for(const e of labels) e.onclick=()=>{
+            clearTimeout(timer);
+            timer=setTimeout(()=>e.classList.toggle(active),80);
+          };
+          const warnings=[];
+          await tryAmenities({features:{'ავეჯი':true,'ელექტროობა':true,'ლიფტი':true,'სათავსო':true,'დაცვა':false}},warnings);
+          return [labels.map(e=>e.classList.contains(active)),warnings.length];
+        });
+        assert.deepEqual(result,[[true,true,true,false],1]);
+      }));
     await test('MyHome photo target and duplicate alt labels',()=>fixture(browser,mh,
       '<input type=file multiple accept="video/*"><section data-test-id="add-statement-photo-upload"><input id="photos" type=file multiple>'+
       [1,2].map(i=>'<div aria-roledescription="sortable"><img alt="photo" src="https://static-statements.tnet.ge/'+i+'.jpg"></div>').join('')+'</section>',async p=>{
@@ -386,10 +452,37 @@ async function run() {
             },
             prepareImageFileBlob:blob=>blob
           };
-          await photosVH(root,{images:['one']},media,(_,expected,actual,ok)=>{success=ok;});
+          const listing={images:['one']};
+          await window.__SSLA_DRAFT.saveDraft(listing);
+          await photosVH(root,listing,media,(_,expected,actual,ok)=>{success=ok;});
           return [changes,success,input.files[0].name];
         },manual);
         assert.deepEqual(result,manual?[0,false,'own.jpg']:[1,true,'01.jpg']);
+      }));
+    await test('Korter area-only address never borrows a nearby street',()=>fixture(browser,'https://korter.ge/example',
+      '<main>ოქროყანა<a href="#property-map-section">ნინო ჟვანიას ქუჩა 45, თბილისი</a></main>',async p=>{
+        const [area,exact]=await p.evaluate(()=>['ოქროყანა','ნინო ჟვანიას ქუჩა 45'].map(v=>sourceKO(v,'თბილისი','',null)));
+        assert.ok(!area.houseNumber && !area.street,JSON.stringify(area));
+        assert.equal(exact.houseNumber,'45');
+      }));
+    await test('VHome verifies 20 indexed gallery tiles after file input reset',()=>fixture(browser,'https://vhome.ge/upload',
+      '<main><input type="file" multiple></main>',async p=>{
+        const result=await p.evaluate(async()=>{
+          const root=document.querySelector('main'),input=root.querySelector('input');
+          let result;
+          input.onchange=()=>{
+            const files=Array.from(input.files);
+            input.value='';
+            files.forEach((f,i)=>root.insertAdjacentHTML('beforeend','<div data-photo-index="'+i+'"><img alt="ფოტო '+(i+1)+'"></div>'));
+          };
+          const listing={images:Array.from({length:20},(_,i)=>String(i))};
+          await window.__SSLA_DRAFT.saveDraft(listing);
+          await photosVH(root,listing,{
+            normalizeImageUrls:urls=>urls,fetchImageBlob:async()=>new Blob(['test'],{type:'image/jpeg'}),prepareImageFileBlob:b=>b
+          },(...args)=>{result=args.slice(1);});
+          return result;
+        });
+        assert.deepEqual(result,[20,20,true,'']);
       }));
     await test('VHome concurrent fill only calls adapter once',()=>fixture(browser,'https://vhome.ge/upload','<main></main>',async p=>{
       await p.evaluate(()=>{
@@ -440,7 +533,11 @@ async function run() {
     await test('Korter 26 photos, no duplicate or reordered files',()=>checkKorter(browser,{version,drop:false,count:26,batchLimit:5}));
     await test('Korter drop-only gallery',()=>checkKorter(browser,{version,drop:true}));
     await test('Korter stops on rejected photo',()=>checkKorter(browser,{version,drop:false,reject:2}));
+    for (const reject of ['recover','persistent','unknown','icons','rotate']) await test('Korter first five failed, '+reject,
+      ()=>checkKorter(browser,{version,drop:false,count:14,reject}));
+    await test('Korter held collage: send remaining files once, never count the local preview',()=>checkKorter(browser,{version,drop:false,count:9,changeGallery:'collage'}));
     await test('Korter stops on competing gallery edit',()=>checkKorter(browser,{version,drop:false,changeGallery:true}));
+    for (const changeGallery of ['draft','missingId']) await test('Korter prevents stale batch: '+changeGallery,()=>checkKorter(browser,{version,drop:false,count:10,changeGallery}));
     for (const changeGallery of ['swap','id']) {
       await test('Korter final batch interrupted: '+changeGallery,()=>checkKorter(browser,{version,drop:false,count:5,changeGallery}));
     }
@@ -516,15 +613,21 @@ async function run() {
               return new Blob([url],{type:'image/jpeg'});
             };
             const filled=[],skipped=[];
-            await (window.sendSS || window.sendMH)({source:'vhome.ge',images},filled,skipped);
+            const listing={source:'vhome.ge',images};
+            if(window.sendSS) await window.sendSS(listing,filled,skipped);
+            else {
+              const pending=window.__SSLA_PHOTOS.prepareFiles(listing,images);
+              await window.sendMH(listing,filled,skipped,{sourceUrls:images,urls:images,pending});
+            }
             return [changes,input.files.length,filled.length,skipped.join()];
           });
           assert.deepEqual(result.slice(0,3),[0,0,0]);
           assert.match(result[3],/ვერ ჩამოიტვირთა: 2/);
         }));
     }
-    for (const manual of [false,true]) {
-      await test('SS photo preparation: '+(manual?'preserve manual file':'ordered single upload'),()=>fixture(browser,ssUrl,
+    for (const mode of ['legacy','manual','icons','preview']) {
+      const manual=mode==='manual';
+      await test('SS photo preparation: '+mode,()=>fixture(browser,ssUrl,
         '<input type="file" multiple>',async p=>{
           const result=await p.evaluate(async listing=>{
             const input=document.querySelector('input[type=file]');
@@ -536,13 +639,18 @@ async function run() {
             };
             const prepared=prepSS(listing);
             const filled=[],skipped=[];
-            input.onchange=()=>{
+            input.onchange=async ()=>{
               changes++;
+              if(listing.mode==='icons'){
+                input.remove();
+                await new Promise(r=>setTimeout(r,450));
+              }
               for(const file of input.files){
                 const el=document.createElement('div');
-                el.textContent='rotate_right delete';
+                if(listing.mode==='legacy') el.textContent='rotate_right delete';
+                else el.innerHTML='<div class="action-list"><i class="icon-rotate_right"></i><i class="icon-delete"></i></div>';
                 const img=new Image();
-                img.src='/fixture/'+file.name;
+                img.src=listing.mode==='preview'?URL.createObjectURL(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'],{type:'image/svg+xml'})):'/fixture/'+file.name;
                 el.append(img);
                 document.body.append(el);
               }
@@ -555,12 +663,13 @@ async function run() {
             }
             await sending;
             return {calls,changes,filled,skipped,files:await Promise.all([...input.files].map(f=>f.text()))};
-          },{...draft,manual});
+          },{...draft,manual,mode});
           assert.equal(result.calls,2);
           assert.equal(result.changes,manual?0:1);
           assert.deepEqual(result.files,manual?['manual']:draft.images);
-          assert.equal(result.filled.length,manual?0:1);
-          assert.equal(result.skipped.length,manual?1:0);
+          assert.equal(result.filled.length,manual||mode==='preview'?0:1);
+          assert.equal(result.skipped.length,manual||mode==='preview'?1:0);
+          if(mode==='preview') assert.match(result.skipped[0],/ფორმაში ჩანს 2\/2/);
         }));
     }
     await test('Korter hidden warnings and selected cover',()=>fixture(browser,'https://korter.ge/property/create',

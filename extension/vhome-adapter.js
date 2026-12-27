@@ -7,7 +7,7 @@
   // VHome keeps several currently visible controls inside aria-hidden wrappers.
   // Geometry, not that accessibility attribute, is the reliable signal here.
   const visible = el => !!el?.getClientRects().length && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden';
-  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const pause = ms => window.__SSLA_WAIT?.(ms) ?? new Promise(resolve => setTimeout(resolve, ms));
   const present = value => value !== null && value !== undefined && value !== '';
   const selected = el => el?.checked || el?.getAttribute('aria-pressed') === 'true' || el?.getAttribute('aria-checked') === 'true' || el?.getAttribute('data-state') === 'checked' || /(?:(?:bg|border|ring)-(?:blue|green|cyan|orange|purple|emerald|indigo)-(?:400|500|600|700))/.test(el?.className || '') || /\b(?:is-active|is-selected|selected)\b/.test(el?.className || '');
 
@@ -233,7 +233,12 @@
         return record(name, value, '', false, 'შესაბამისობა ვერ მოიძებნა (' + value + '); წინა არჩევანი გასუფთავდა ან გადამოწმება სჭირდება');
       }
       if (!selected(matches[0])) activate(matches[0]);
-      const confirmed = await until(() => [...group.querySelectorAll('button,input')].some(el => sameChoice(el, value) && selected(el)), 1000);
+      // React can swap the entire chip row after a selection.
+      const confirmed = await until(() => {
+        const current = label ? choiceGroup(root, label) : root;
+        return current?.isConnected && [...current.querySelectorAll('button,input[type="radio"]')]
+          .some(el => visible(el) && sameChoice(el, value) && selected(el));
+      }, 2000);
       // Some VHome chips provide no ARIA-selected state. The click was delivered,
       // but without a reliable DOM state this is an orange verification item, not a fatal error.
       record(name, value, value, !!confirmed, 'მონიშვნა ხელით შესამოწმებელია');
@@ -588,13 +593,15 @@
     // string such as "თბილისი, ვაკე, ..." lets its autocomplete reinterpret it.
     // Use only the structured street and house number that the source parser has
     // already validated; if either is unavailable, leave the field unguessed.
-    const rawSourceStreet = text(listing.street || listing.address?.sourceStreet);
+    const unsupportedNumber = listing.raw?.sourceKind === 'korter_project' && listing.address?.raw &&
+      listing.address.houseNumber && !text(listing.address.raw).includes(text(listing.address.houseNumber));
+    const rawSourceStreet = unsupportedNumber ? '' : text(listing.street || listing.address?.sourceStreet);
     // Drafts saved by earlier extension versions kept "ქუჩა 6" in one field.
     // Split that legacy form here as well, so an updated VHome tab does not
     // require the source tab to have been refreshed before extraction.
     const embeddedHouseNumber = rawSourceStreet.match(/^(.*?)(?:\s+(\d+[\p{L}-]*))$/u);
     const sourceStreet = text(embeddedHouseNumber?.[1] || rawSourceStreet);
-    const sourceHouseNumber = text(
+    const sourceHouseNumber = unsupportedNumber ? '' : text(
       listing.houseNumber
       || listing.address?.houseNumber
       || embeddedHouseNumber?.[2]
@@ -718,11 +725,14 @@
 
     await reviewSection();
     root = await section('ფოტოები');
+    window.__SSLA_DRAFT?.phase?.('photos');
     if (root) await uploadPhotos(root, listing, media, record);
     return { filled, skipped, fields };
   }
 
   function photoCount(root) {
+    const tiles = root?.querySelectorAll('[data-photo-index] img');
+    if (tiles?.length) return tiles.length;
     const local = text(root?.textContent).match(/(\d+)\s*\/\s*30/);
     if (local) return Number(local[1]);
     // The photo counter is rendered in the section's toolbar on some VHome builds.
@@ -763,16 +773,20 @@
     files.filter(Boolean).forEach(file => transfer.items.add(file));
     let confirmed = false;
     if (transfer.files.length) {
+      await window.__SSLA_DRAFT.assertCurrent(listing);
       if (!input.isConnected || input.disabled || input.files.length || photoCount(root)) {
         return record('ფოტოები', urls.length, photoCount(root), false, 'ფორმა ან გალერეა შეიცვალა; ატვირთვა გამოტოვებულია');
       }
       input.files = transfer.files;
       // One delivery path only; change plus drop duplicates uploads on React forms.
       input.dispatchEvent(new Event('change', { bubbles: true }));
-      confirmed = await window.__SSLA_WAIT_STABLE(() => photoCount(root) === transfer.files.length, 20000, 250);
+      // The portal clears the live FileList after reading it. Compare its
+      // gallery with the immutable request, never with the reset input.
+      confirmed = await window.__SSLA_WAIT_STABLE(() => photoCount(root) === selectedUrls.length, 20000, 250);
     }
     const actual = photoCount(root);
-    record('ფოტოები', selectedUrls.length, actual, !!confirmed && actual === selectedUrls.length, 'ვერ დადასტურდა: ' + actual + '/' + selectedUrls.length);
+    const ok = !!confirmed && actual === selectedUrls.length;
+    record('ფოტოები', selectedUrls.length, actual, ok, ok ? '' : 'ვერ დადასტურდა: ' + actual + '/' + selectedUrls.length);
     if (urls.length > 30) record('ფოტოების ლიმიტი', urls.length, actual, false, 'გამოტოვა: VHome-ის ლიმიტია 30');
   }
 

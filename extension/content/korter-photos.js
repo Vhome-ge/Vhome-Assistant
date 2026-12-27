@@ -21,6 +21,9 @@ window.__SSLA_KORTER_PHOTOS = function ({
     const button = document.getElementById('kvla-photo-retry');
     if (button) button.hidden = true;
   }
+  globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
+    if (area === 'local' && 'ssListingAssistantDraft' in changes) clearPhotoRetry();
+  });
 
   function photoSignature(listing) {
     return JSON.stringify([listing.source, listing.sourceListingId, listing.raw?.extractedAt, listing.images]);
@@ -97,6 +100,7 @@ window.__SSLA_KORTER_PHOTOS = function ({
   }
 
   async function setImages(listing, filled, skipped, options = {}) {
+    window.__SSLA_DRAFT?.phase?.('photos');
     if (korterImagePreviewCount()) {
       if (options.photos) options.photos.progress.active = false;
       clearPhotoRetry();
@@ -110,13 +114,7 @@ window.__SSLA_KORTER_PHOTOS = function ({
     try {
       const files = [];
       const downloads = await pending;
-      if (progress.delayed) {
-        const current = await getDraft();
-        if (!current || photoSignature(current) !== photoSignature(listing) ||
-            clean(document.getElementById('externalId')?.value) !== clean(listing.sourceListingId)) {
-          return skipped.push('შეცდომა: განცხადება შეიცვალა; ფოტოები არ გაგზავნილა');
-        }
-      }
+      await window.__SSLA_DRAFT.assertCurrent(listing);
       const failed = [];
       for (const item of downloads) {
         if (!item.blob) { failed.push((item.index + 1) + ': ' + item.reason); continue; }
@@ -136,7 +134,7 @@ window.__SSLA_KORTER_PHOTOS = function ({
         return;
       }
       const expectedCount = files.length;
-      const upload = await sendKorterPhotos(files, listing.sourceListingId);
+      const upload = await sendKorterPhotos(files, listing);
       skipped.push(...korterPhotoWarnings());
       if (!upload.ok) {
         skipped.push('შეცდომა: ფოტოები: Korter-მა დაადასტურა ' + upload.count + '/' + expectedCount + (upload.detail ? ' (' + upload.detail + ')' : ''));
@@ -144,7 +142,7 @@ window.__SSLA_KORTER_PHOTOS = function ({
       }
       filled.push('ფოტოები (' + upload.count + ')');
     } catch (error) {
-      skipped.push('ფოტოები: ' + (error.message || error));
+      skipped.push('შეცდომა: ფოტოები: ' + (error.message || error));
     }
   }
 
@@ -175,6 +173,7 @@ window.__SSLA_KORTER_PHOTOS = function ({
   }
 
   const coverPattern = /მთავარ ფოტოზე თავად ბინა|main photo (?:should|must)|главном фото/i;
+  const collagePattern = /ფოტო კოლაჟია|photos? (?:are|look like) collages?|фотографи[ий].{0,30}коллаж/i;
 
   function visibleKorterWarnings(root) {
     const warnings = new Set();
@@ -182,7 +181,7 @@ window.__SSLA_KORTER_PHOTOS = function ({
     while (walker.nextNode()) {
       const node = walker.currentNode;
       const message = clean(node.nodeValue);
-      if (!coverPattern.test(message) && !/ფოტო კოლაჟია|photos? (?:are|look like) collages?|фотографи[ий].{0,30}коллаж/i.test(message)) continue;
+      if (!coverPattern.test(message) && !collagePattern.test(message)) continue;
       const el = node.parentElement;
       if (el.closest('#kv-listing-assistant,script,style,[hidden],[aria-hidden="true"]') || !isVisible(el)) continue;
       if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
@@ -290,48 +289,85 @@ window.__SSLA_KORTER_PHOTOS = function ({
       })).filter(Boolean);
     const keys = new Set(ready.map(img => imageKey(img.currentSrc || img.src)));
     const errors = cards.filter(card => card.dataset.isUploadError === 'true').length;
-    return { keys, count: keys.size, duplicate: keys.size !== ready.length, total: cards.length, errors };
+    const local = cards.map(card => card.querySelector('img')?.src || '').filter(src => /^data:image\/(?:jpeg|png);base64,/i.test(src));
+    return { keys, local, count: keys.size, duplicate: keys.size !== ready.length, total: cards.length, errors };
   }
 
-  async function sendKorterPhotos(files, sourceId) {
+  async function sendKorterPhotos(files, listing) {
+    const sourceId = clean(listing.sourceListingId);
     let previous = new Set();
+    let sent = 0, held = [];
     const deadline = Date.now() + 180000;
     let originalId;
     // A change event queues files, not confirmations. Never replay a batch:
     // Korter may still be processing it when the first preview is delayed.
-    while (previous.size < files.length) {
+    while (sent < files.length) {
+      await window.__SSLA_DRAFT.assertCurrent(listing);
       const target = findKorterPhotoTarget();
       const gallery = korterGalleryState();
       if (!target && !previous.size) return {ok:false, count:gallery.count, detail:'ფოტოების ატვირთვის ველი ვერ მოიძებნა'};
       if (Date.now() >= deadline) return {ok:false, count:gallery.count, detail:'ატვირთვის დრო ამოიწურა'};
       const id = clean(document.getElementById('externalId')?.value);
       if (originalId === undefined) originalId = id;
-      if (!isKorterCreate() || !target || id !== originalId || (id && sourceId && id !== clean(sourceId)) ||
-          gallery.total !== previous.size || [...previous].some(key => !gallery.keys.has(key))) {
+      if (!isKorterCreate() || !target || id !== originalId || (sourceId && id !== sourceId) ||
+          gallery.total !== sent || gallery.duplicate || gallery.errors || held.some(src => !gallery.local.includes(src)) ||
+          [...previous].some(key => !gallery.keys.has(key))) {
         return { ok:false, count:gallery.count, detail:'ფორმა ან გალერეა შეიცვალა; ატვირთვა შეჩერდა' };
       }
       const picker = target.input && (!target.drop || (target.input.multiple && /image\/(?:jpeg|png)/i.test(target.input.accept)));
       const size = picker && !target.input.multiple ? 1 : 5;
-      const batch = files.slice(previous.size, previous.size + size);
+      const batch = files.slice(sent, sent + size);
       const dt = new DataTransfer();
       for (const file of batch) dt.items.add(file);
       if (picker) {
         target.input.files = dt.files;
         target.input.dispatchEvent(new Event('change', { bubbles: true }));
       } else dispatchKorterPhotoDrop(target.drop, dt);
-      const result = await waitForKorterImageUpload(previous, previous.size + batch.length, files.length, deadline, id);
+      const first = sent;
+      sent += batch.length;
+      const result = await waitForKorterImageUpload(previous, sent, files.length, deadline, id, listing, first);
       if (!result.ok) return result;
       previous = result.keys;
+      held = result.held || [];
     }
     return { ok:true, count:previous.size };
   }
 
-  async function waitForKorterImageUpload(previous, expected, total, deadline, initialId) {
+  function retryControl(card) {
+    // Do not guess by position: rotate and delete can occupy the same toolbar.
+    const options = [...card.querySelectorAll('button,[role="button"]')].filter(el => {
+      if (!isVisible(el) || el.disabled || el.matches('[aria-disabled="true"],a,[type="submit"]') ||
+          (el.form && el.type !== 'button')) return false;
+      const label = clean(el.getAttribute('aria-label') || el.title || el.innerText ||
+        el.querySelector('svg title')?.textContent);
+      if (label) return /^(?:retry(?: upload)?|try again|upload again|ხელახლა (?:ცდა|ატვირთვა)|სცადეთ ხელახლა|განმეორება|повторить(?: загрузку)?|загрузить повторно)$/iu.test(label);
+      const icon = el.querySelector('svg use');
+      return /#(?:icon-)?(?:retry|reload|refresh|reupload)$/i.test(icon?.getAttribute('href') || icon?.getAttribute('xlink:href') || '');
+    });
+    if (options.length) return options.length === 1 ? options[0] : null;
+    // Korter's icon-only error toolbar is two sibling divs. Identify the
+    // trash glyph positively and exclude the rotate tool on accepted cards.
+    const trash = 'M13 3h-2v2H5v2h14V5h-6zM5.921 8H18.08l-.985 13H6.906zm2.158 2 .681 9h6.48l.681-9z';
+    const paths = [...card.querySelectorAll('div > svg > path')];
+    if (card.dataset.isUploadError !== 'true' || paths.length !== 2) return null;
+    const [action, remove] = paths.map(path => path.parentElement.parentElement);
+    const shape = paths[0].getAttribute('d');
+    if (action.nextElementSibling !== remove || action.parentElement.children.length !== 2 ||
+        paths[1].getAttribute('d') !== trash || !shape || shape === trash ||
+        shape.startsWith('M10.293 1.707 11.707.293') || action.innerText.trim() ||
+        action.closest('a,button,[aria-disabled="true"]') || action.hasAttribute('title') ||
+        action.hasAttribute('aria-label') || !isVisible(action)) return null;
+    return action;
+  }
+
+  async function waitForKorterImageUpload(previous, expected, total, deadline, initialId, listing, first) {
     let lastProgress = Date.now();
     let highWater = previous.size;
     let displayed = -1;
     let stableSince = 0;
     let stableKeys;
+    let failedSince = 0;
+    const retried = new Set();
     while (true) {
       const gallery = korterGalleryState();
       const { count, keys, errors } = gallery;
@@ -339,8 +375,35 @@ window.__SSLA_KORTER_PHOTOS = function ({
       if (initialId && clean(document.getElementById('externalId')?.value) !== initialId) {
         return {ok:false, count, detail:'განცხადების ID შეიცვალა; ატვირთვა შეჩერდა'};
       }
-      if (errors && count + errors >= expected) return { ok: false, count, detail: 'საიტმა უარყო ' + errors + ' ფოტო' };
       if (gallery.total > expected || gallery.duplicate) return { ok: false, count, detail: 'გალერეაში ზედმეტი ან დუბლირებული ფოტოა' };
+      if (errors && count + errors === expected) {
+        // Give transient errors time to settle. Only retry a rejected slot
+        // in this batch, never replay a file input or an earlier batch.
+        if (!failedSince) failedSince = Date.now();
+        if (Date.now() - failedSince >= 1200 && Date.now() < deadline) {
+          await window.__SSLA_DRAFT.assertCurrent(listing);
+          const current = korterGalleryState();
+          const cards = [...document.querySelectorAll('[data-is-upload-error]')];
+          if (!isKorterCreate() || clean(document.getElementById('externalId')?.value) !== initialId ||
+              cards.length !== expected || current.duplicate || [...keys].some(key => !current.keys.has(key)) ||
+              [...previous].some(key => !current.keys.has(key))) {
+            return {ok:false,count,detail:'ფორმა ან გალერეა შეიცვალა; ატვირთვა შეჩერდა'};
+          }
+          if (current.errors !== errors) { failedSince = 0; continue; }
+          const actions = cards.map((card,i) => i >= first && !retried.has(i) &&
+            card.dataset.isUploadError === 'true' && retryControl(card));
+          const slot = actions.findIndex(Boolean);
+          const action = actions[slot];
+          if (!action || !initialId) {
+            return {ok:false,count,detail:'საიტმა უარყო ' + errors + ' ფოტო; არ გაგზავნილა ' + (total-expected) +
+              (retried.size ? '; განმეორებითი ცდა ვერ დადასტურდა' : '; შეამოწმეთ წითლად მონიშნული ფოტოები')};
+          }
+          retried.add(slot);
+          action.click();
+          failedSince = 0;
+          status('Korter: ფოტოს ხელახალი ცდა · ' + (slot + 1) + '/' + total, 'working');
+        }
+      } else failedSince = 0;
       if (count > highWater) { highWater = count; lastProgress = Date.now(); }
       if (count !== displayed) {
         status('Korter-ზე დადასტურდა ' + count + '/' + total + ' ფოტო', 'working');
@@ -355,6 +418,14 @@ window.__SSLA_KORTER_PHOTOS = function ({
         if (!stableSince) stableSince = Date.now();
         if (Date.now() - stableSince >= (expected === total ? 1000 : 500)) return { ok:true, keys };
       } else stableSince = 0;
+      // Korter can leave a collage as a local preview indefinitely, without
+      // an error flag. Advance only past accounted slots, never resend them.
+      if (!errors && gallery.total === expected && count > previous.size && count < expected &&
+          count + gallery.local.length === expected && Date.now() - lastProgress >= 5000 &&
+          [...previous].every(key => keys.has(key)) && visibleKorterWarnings(document.body).some(text => collagePattern.test(text))) {
+        if (expected < total) return {ok:true, keys, held:gallery.local};
+        return {ok:false, count, detail:'გაგზავნილია ' + expected + '; დაუდასტურებელია ' + (expected-count) + '; Korter აფრთხილებს კოლაჟის შესახებ'};
+      }
       if (Date.now() >= deadline || Date.now() - lastProgress >= 60000) {
         return { ok:false, count, detail:'გაგზავნილია ' + expected + '; დადასტურებას ელოდება ' +
           (expected - count) + '; არ გაგზავნილა ' + (total - expected) + '; გადაამოწმეთ გალერეა' };

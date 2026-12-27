@@ -3,6 +3,22 @@
 (() => {
   if (window.__SSLA_LOG_UI) return;
 
+  // Hidden pages coalesce short timers. Race the worker with a local fallback;
+  // neither response is proof of a successful fill.
+  window.__SSLA_WAIT = ms => new Promise(resolve => {
+    const timer = setTimeout(resolve, ms);
+    if (!document.hidden || !(ms > 0 && ms <= 1800)) return;
+    try {
+      if (!globalThis.chrome?.runtime?.id) return;
+      chrome.runtime.sendMessage({type:'VHOME_FORM_DELAY', ms:Math.ceil(ms)}).then(reply => {
+        if (reply?.ok) {
+          clearTimeout(timer);
+          resolve();
+        }
+      }).catch(() => {});
+    } catch {} // The extension may reload while the tab remains open.
+  });
+
   // A late match still gets its full stability window. Returning a control
   // instead of true restarts confirmation if the site replaces the element.
   window.__SSLA_WAIT_STABLE = async (read, timeout, stableMs = 150) => {
@@ -16,7 +32,7 @@
         candidate = value;
         since = now;
       } else if (now - since >= stableMs) return value;
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await window.__SSLA_WAIT(50);
     }
   };
 
@@ -26,6 +42,8 @@
   function isNotApplicable(line) {
     const text = clean(line);
     if (!text) return false;
+    if (/^ფოტოებ(?:ი:|ის ლიმიტი:).*ლიმიტ.*გამოტოვ|^ფოტოების ლიმიტი:.*გამოტოვა/.test(text)) return true;
+    if (/SS-ზე ზუსტი ვარიანტი არ არის/.test(text)) return true;
     if (/^(?:ტერასა|ვერანდა|ლოჯია|მოსაცდელი სივრცე|სამზარეულოს ფართი|ეზოს \/ მიწის ფართი|მინა-პაკეტი).*ველი ვერ მოიძებნა/.test(text)) return true;
     return /(?:ამ საიტზე|არ მოითხოვება|არასავალდებულო).*?(?:ველი არ არის|არ არის საჭირო)/.test(text);
   }
@@ -52,22 +70,35 @@
     return 'neutral';
   }
 
+  // Only classify skipped fields here, not the price and photo lines in a preview.
+  function issueGroup(line) {
+    const text = clean(line).replace(/^შეცდომა:\s*/, '');
+    if (isNotApplicable(text)) return 'notApplicable';
+    if (/^ფოტოები:/.test(text)) {
+      if (/^ფოტოები: შესამოწმებელია, Korter:/.test(text)) return 'warnings';
+      const preview = /^ფოტოები: ფორმაში ჩანს (\d+)\/(\d+)/.exec(text);
+      return preview && +preview[1] > 0 && preview[1] === preview[2] ? 'warnings' : 'errors';
+    }
+    if (/^(?:ფასი|სრული ფასი|ვალუტა|USD ფასი|ფართი:|საერთო ფართი:)/.test(text)) return 'errors';
+    if (/ქუჩა|ქუჩის ნომერი|სახლის ნომერი|მისამართი|მდებარეობა|რუკა|ქალაქი/.test(text) &&
+        !/ძველი .*ვერ|არასწორ|არ ემთხვევა/.test(text)) return 'warnings';
+    return /^შეცდომა:|გვერდი შეიცვალა|ავტორიზაციაა საჭირო/.test(clean(line)) ? 'errors' : 'warnings';
+  }
+
   function resultGroups(result) {
-    const skipped = (result?.skipped || []).filter(Boolean);
-    return {
-      filled: (result?.filled || []).filter(Boolean),
-      notApplicable: skipped.filter(isNotApplicable),
-      errors: skipped.filter(isFatal),
-      warnings: skipped.filter((line) => !isNotApplicable(line) && !isFatal(line))
-    };
+    const groups = {filled:(result?.filled || []).filter(Boolean),notApplicable:[],errors:[],warnings:[]};
+    for (const line of result?.skipped || []) if (line) groups[issueGroup(line)].push(line);
+    return groups;
   }
 
   function showResult(result, status, box) {
     const groups = resultGroups(result);
     const mode = completionMode(result);
     const lines = ['დასრულდა. ' + (result.elapsedMs / 1000).toFixed(1) + ' წმ'];
+    if (result.totalMs >= result.elapsedMs) lines[0] = 'სულ: ' + (result.totalMs / 1000).toFixed(1) +
+      ' წმ · შევსება: ' + (result.elapsedMs / 1000).toFixed(1) + ' წმ';
     if (groups.errors.length) lines.push('შეცდომა (' + groups.errors.length + '):', ...groups.errors);
-    if (groups.warnings.length) lines.push('შესამოწმებელია (' + groups.warnings.length + '):', ...groups.warnings);
+    if (groups.warnings.length) lines.push('შესამოწმებელია (' + groups.warnings.length + '):', ...groups.warnings.map(s=>s.replace(/^შეცდომა:\s*/, '')));
     if (result.recovered?.length) lines.push('აღდგენილია: ' + result.recovered.join(', '));
     status(lines.join('\n'), mode);
     const log = box.querySelector('pre[id$="-status"]');
@@ -85,11 +116,12 @@
     section('შეივსო', groups.filled, mode === 'success');
     section('არ მოითხოვება', groups.notApplicable, false);
     log.scrollTop = 0;
+    return mode;
   }
 
   function completionMode(result) {
     const groups = resultGroups(result);
-    return groups.errors.length ? 'error' : groups.warnings.length ? 'warning' : 'success';
+    return groups.errors.length || !groups.filled.length ? 'error' : groups.warnings.length ? 'warning' : 'success';
   }
 
   function statusMode(text, workingPattern) {
@@ -110,12 +142,33 @@
       else if (/^(?:გამოტოვა|ვერ შეივსო|შესამოწმებელია)/.test(value)) section = 'warning';
       else if (/^აღდგენილია:/.test(value)) section = 'success';
       const explicit = classify(value);
-      const kind = explicit === 'neutral' ? section : explicit;
+      const kind = section === 'warning' || section === 'error' ? section : explicit === 'neutral' ? section : explicit;
       return '<span class="' + prefix + '-log-line ' + prefix + '-log-' + kind + '">' + escapeHtml(line || ' ') + '</span>';
     }).join('');
   }
 
-  function destinations(box, draft) {
+  let receiveProgress;
+  let currentSource;
+  const replaceKey = 'vhome.replaceExisting';
+  let replaceEnabled = false, preferenceChanged = false, syncCheckbox;
+  globalThis.chrome?.storage?.local?.get?.([replaceKey], data => {
+    if (preferenceChanged) return;
+    replaceEnabled = data?.[replaceKey] === true;
+    syncCheckbox?.();
+  });
+  globalThis.chrome?.storage?.onChanged?.addListener((changes, area) => {
+    if (area === 'local' && changes[replaceKey]) {
+      preferenceChanged = true;
+      replaceEnabled = changes[replaceKey].newValue === true;
+      syncCheckbox?.();
+    }
+    if (area === 'local' && changes.ssListingAssistantDraft) currentSource?.(changes.ssListingAssistantDraft.newValue);
+  });
+  globalThis.chrome?.runtime?.onMessage?.addListener((msg,sender) => {
+    if (sender.id === chrome.runtime.id && !sender.tab && msg.type === 'VHOME_FILL_PROGRESS') receiveProgress?.(msg);
+  });
+
+  function destinations(box, draft, renderSummary) {
     box.querySelector('[data-form-links]')?.remove();
     if (!draft.sourceListingId || !draft.raw?.extractedAt || !globalThis.chrome?.runtime?.id) return;
     const source = draft.source === 'vrgeorgia.ge' ? 'vhome.ge' : draft.source;
@@ -128,38 +181,166 @@
     message.textContent = 'ფორმები · #' + draft.sourceListingId;
     message.setAttribute('role','status');
     row.append(message);
+    if (draft.images?.length) {
+      const progress = document.createElement('span');
+      progress.dataset.photoCache = 'loading';
+      progress.style.cssText = message.style.cssText;
+      progress.textContent = 'ფოტოები მზადდება (' + draft.images.length + ')';
+      row.append(progress);
+      chrome.runtime.sendMessage({
+        type:'VHOME_PREFETCH_DRAFT', source:draft.source, pageUrl:location.href, id:draft.sourceListingId, stamp:draft.raw.extractedAt
+      }).catch(() => null).then(result => {
+        if (!result?.ok) return progress.remove();
+        const complete = result.ready === result.total;
+        progress.dataset.photoCache = complete ? 'ready' : 'partial';
+        progress.textContent = 'ფოტოები მზადაა: ' + result.ready + '/' + result.total +
+          (complete ? '' : ' · დანარჩენს შევსებისას ჩამოვტვირთავთ');
+      });
+    }
     const controls = new Map();
-    for (const [site, name] of [...sites, ['all','ყველა']]) {
+    const replaceLabel = document.createElement('label');
+    replaceLabel.style.cssText = 'display:flex;align-items:center;gap:5px;width:100%;font:12px/1.45 Arial,sans-serif;color:#fde68a;cursor:pointer';
+    const replace = document.createElement('input');
+    replace.type = 'checkbox';
+    replace.dataset.replaceExisting = '';
+    syncCheckbox = () => { replace.checked = replaceEnabled; };
+    syncCheckbox();
+    replace.addEventListener('click', event => {
+      if (!event.isTrusted || replace.disabled) return event.preventDefault();
+      preferenceChanged = true;
+      replaceEnabled = replace.checked;
+      chrome.storage.local.set({[replaceKey]:replaceEnabled}).catch(() => {
+        message.textContent = 'არჩევანი ამ ჩანართში მოქმედებს, შენახვა ვერ მოხერხდა.';
+      });
+    });
+    replaceLabel.append(replace, 'ყველას შევსებისას ძველი ფორმებისა და ფოტოების ჩანაცვლება');
+    currentSource = next => {
+      if (!row.isConnected || (next?.source === draft.source && next.sourceListingId === draft.sourceListingId &&
+          next.raw?.extractedAt === draft.raw.extractedAt)) return;
+      for (const timer of timers.values()) clearTimeout(timer);
+      batch = null;
+      if (renderSummary && next?.raw?.extractedAt && next.source === draft.source &&
+          next.sourceListingId === draft.sourceListingId && next.sourceUrl?.split('#')[0] === location.href.split('#')[0]) {
+        renderSummary(next);
+        return destinations(box, next, renderSummary);
+      }
+      // Never display an old price/summary alongside buttons for a newer capture.
+      row.querySelector('[data-photo-cache]')?.remove();
+      message.textContent = next ? 'Draft შეიცვალა. აქტიურია ' + next.source + ' #' + next.sourceListingId +
+        '. ამ განცხადების გამოსაყენებლად დააჭირეთ მიღებას.' : 'Draft წაშლილია.';
+      for (const el of controls.values()) el.disabled = true;
+      replace.disabled = true;
+    };
+    const targets = sites.filter(([site]) => site !== source);
+    const states = new Map(), timers = new Map();
+    const labels = {opening:'იხსნება', filling:'ივსება', success:'შეივსო', warning:'შესამოწმებელია',
+      error:'შეცდომა', occupied:'ძველი ფორმა · ჩანაცვლება ფორმის გვერდზე', login:'შესვლა საჭიროა',
+      cancelled:'შეჩერდა', timeout:'პასუხი არ მიღებულა', closed:'ჩანართი დაიხურა'};
+    Object.assign(labels,{street:'ქუჩის ძებნა',fields:'ველების შევსება',photos:'ფოტოების შემოწმება', verifying:'ველების გადამოწმება'});
+    let batch, started;
+    const phases = ['opening','filling','street','fields','photos','verifying'];
+    const busy = state => phases.includes(state);
+    const failure = state => ['error','timeout','closed','cancelled'].includes(state);
+    function paint(button,state) {
+      button.dataset.fillState = state;
+      button.setAttribute('aria-busy',String(busy(state)));
+      button.style.background = state === 'success' ? '#16a34a' : failure(state) ? '#dc2626' : '#fbbf24';
+      button.style.color = state === 'success' || failure(state) ? 'white' : '#231800';
+      const spinner = button.querySelector('i');
+      spinner.hidden = !busy(state);
+      spinner.style.display = busy(state) ? 'inline-block' : 'none';
+      button.title = labels[state];
+    }
+    function progress(site,state) {
+      if (!row.isConnected || !states.has(site) || !Object.hasOwn(labels,state)) return;
+      clearTimeout(timers.get(site));
+      states.set(site,state);
+      paint(controls.get(site),state);
+      if (busy(state)) timers.set(site,setTimeout(()=>progress(site,'timeout'),state === 'opening' ? 95000 : 240000));
+      const values = [...states.values()];
+      const pending = values.some(busy);
+      const overall = pending ? 'filling' : values.every(s=>s==='success') ? 'success' :
+        values.some(failure) ? 'error' : 'warning';
+      paint(controls.get('all'),overall);
+      for (const el of controls.values()) el.disabled = pending;
+      replace.disabled = pending;
+      message.textContent = targets.map(([key,name])=>name+': '+labels[states.get(key)]).join(' · ') +
+        (pending ? '' : ' · ' + ((performance.now()-started)/1000).toFixed(1) + ' წმ');
+    }
+    receiveProgress = msg => {
+      if (!batch || msg.batch !== batch) return;
+      const last = states.get(msg.site);
+      if (phases.indexOf(msg.state) >= 2 && (!busy(last) || phases.indexOf(last) >= phases.indexOf(msg.state))) return;
+      progress(msg.site,msg.state);
+    };
+    for (const [site, name] of [...sites, ['all','ყველას შევსება']]) {
       if (site === source) continue;
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = name;
-      button.title = site === 'all' ? 'ყველა ფორმის გახსნა' : name + ' · ფორმის გახსნა';
-      button.style.cssText = 'flex:1 0 auto;border:0;border-radius:5px;padding:6px;background:#334155;color:white;font:600 12px Arial,sans-serif;cursor:pointer';
+      const spinner = document.createElement('i');
+      spinner.hidden = true;
+      spinner.style.cssText = 'width:10px;height:10px;border:2px solid #fff9;border-top-color:currentColor;border-radius:50%;margin-right:5px';
+      button.prepend(spinner);
+      spinner.animate([{transform:'rotate(0deg)'},{transform:'rotate(360deg)'}],{duration:800,iterations:Infinity});
+      button.title = site === 'all' ? 'ცარიელი ფორმების შევსება გამოქვეყნების გარეშე' : name + ' · ფორმის გახსნა';
+      button.style.cssText = 'display:flex;align-items:center;justify-content:center;flex:1 0 auto;border:0;border-radius:5px;padding:6px;background:#334155;color:white;font:600 12px Arial,sans-serif;cursor:pointer';
       button.addEventListener('click', command(async event => {
         if (!event.isTrusted || button.disabled) return;
         for (const el of controls.values()) el.disabled = true;
+        const all = site === 'all';
+        const replaceExisting = all && replaceEnabled && replace.checked;
+        if (all) {
+          started = performance.now();
+          batch = crypto.randomUUID();
+          for (const [key] of targets) states.set(key,'opening');
+          for (const [key] of targets) progress(key,'opening');
+        }
         try {
           const result = await chrome.runtime.sendMessage({
-            type:'VHOME_OPEN_FORM', site, id:draft.sourceListingId, stamp:draft.raw.extractedAt
+            type:'VHOME_OPEN_FORM', site, fillEmpty:all, replaceExisting, batch:all ? batch : null,
+            source:draft.source, pageUrl:location.href, id:draft.sourceListingId, stamp:draft.raw.extractedAt
           });
-          if (result?.stale) {
-            message.textContent = 'Draft შეიცვალა. ხელახლა აიღეთ განცხადება.';
+          if (result?.stale || result?.wrongPage) {
+            if (!row.isConnected) return;
+            if (result.stale) {
+              const {ssListingAssistantDraft:latest} = await chrome.storage.local.get('ssListingAssistantDraft');
+              if (row.isConnected) currentSource(latest);
+              return;
+            }
+            batch = null;
+            for (const timer of timers.values()) clearTimeout(timer);
+            for (const el of controls.values()) {
+              el.disabled = false;
+              el.style.background = '#334155';
+              el.style.color = 'white';
+              el.removeAttribute('data-fill-state');
+              el.setAttribute('aria-busy','false');
+              el.querySelector('i').style.display = 'none';
+            }
+            replace.disabled = false;
+            message.textContent = 'გვერდი არ ემთხვევა განცხადებას #' + draft.sourceListingId + '. გახსენით შესაბამისი გვერდი ან აიღეთ მიმდინარე განცხადება.';
             return;
           }
           if (!result?.ok) throw new Error();
-          message.textContent = 'გაიხსნა · #' + draft.sourceListingId + ': ' + result.opened.join(', ');
-          for (const opened of result.opened) controls.get(opened).style.background = '#166534';
-          controls.get('all').hidden = true;
+          if (all) {
+            for (const key of result.failed || []) progress(key,'error');
+          } else {
+            message.textContent = 'გაიხსნა · #' + draft.sourceListingId + ': ' + result.opened.join(', ');
+            button.style.background = '#334155';
+            button.dataset.fillState = 'opened';
+          }
         } catch {
+          if (all) for (const key of states.keys()) if (busy(states.get(key))) progress(key,'error');
           message.textContent = 'გადაამოწმეთ გახსნილი ჩანართები.';
         } finally {
-          for (const el of controls.values()) el.disabled = false;
+          if (!all) for (const el of controls.values()) el.disabled = false;
         }
       }));
       controls.set(site,button);
       row.append(button);
     }
+    row.append(replaceLabel);
     box.querySelector('pre[id$="-status"]')?.before(row);
   }
 
@@ -362,7 +543,7 @@
       applyPosition(saved);
       keepVisible();
     }
-    if (!saved && globalThis.chrome?.storage?.local) {
+    if (globalThis.chrome?.storage?.local) {
       try {
         chrome.storage.local.get([storageKey], (data) => {
           if (interacted || !data?.[storageKey]) return;

@@ -52,6 +52,7 @@
     const recovered = [];
 
     async function verify(result, rules) {
+      window.__SSLA_DRAFT?.phase?.('verifying');
       const {filled, skipped} = result;
       const tracked = rules.filter(rule => clean(rule.expected) && filled.some(line =>
         line === rule.label || line.startsWith(rule.label + ':')));

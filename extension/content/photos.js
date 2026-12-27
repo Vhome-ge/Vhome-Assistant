@@ -60,43 +60,44 @@
     return retries;
   };
 
-  const pendingDecode = new WeakMap();
-  // VHome's CDN has no CORS header. Use the existing extension worker directly
-  // on these hosts rather than transferring the same image twice per attempt.
+  // All destination adapters consult the same worker first, even when the
+  // page could download the image itself. Keep the page fallback for CORS sites.
   window.__SSLA_FETCH_IMAGE = async (url, timeout = 15000) => {
     const deadline = Date.now() + timeout;
     const worker = globalThis.chrome?.runtime?.sendMessage;
-    if (!worker || !window.__SSLA_VR_PHOTO_KEY(url)) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeout);
-      try {
-        const res = await fetch(url, { signal: controller.signal });
-        if (res.ok) return await res.blob();
-      } catch (error) {
-        if (controller.signal.aborted) throw error;
-      } finally { clearTimeout(timer); }
-    }
-    if (worker) {
+    const vr = window.__SSLA_VR_PHOTO_KEY(url);
+    async function fromWorker() {
       let timer;
       const reply = await Promise.race([
-        chrome.runtime.sendMessage({ type: 'FETCH_IMAGE_AS_DATA_URL', url, deadline }),
+        chrome.runtime.sendMessage({type:'FETCH_IMAGE_AS_DATA_URL', url, deadline}),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('Image timeout')), Math.max(0, deadline - Date.now()));
         })
       ]).finally(() => clearTimeout(timer));
-      if (reply?.ok && reply.dataUrl) {
-        // Do not issue a second fetch(data:...) in the destination page.
-        const comma = reply.dataUrl.indexOf(',');
-        const type = reply.dataUrl.slice(5, comma).split(';')[0].trim().toLowerCase();
-        const binary = atob(reply.dataUrl.slice(comma + 1));
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        const blob = new Blob([bytes], {type});
-        if (reply.token) pendingDecode.set(blob, {url, token:reply.token});
-        return blob;
-      }
-      if (reply?.error) throw new Error(reply.error);
+      if (!reply?.ok || !reply.dataUrl) throw new Error(reply?.error || 'Image download failed');
+      const comma = reply.dataUrl.indexOf(',');
+      const type = reply.dataUrl.slice(5, comma).split(';')[0].trim().toLowerCase();
+      const binary = atob(reply.dataUrl.slice(comma + 1));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return new Blob([bytes], {type});
     }
+    const workerFirst = worker && (vr || chrome.runtime.id);
+    if (workerFirst) {
+      try { return await fromWorker(); }
+      catch (error) {
+        if (vr || Date.now() >= deadline || /^HTTP (?!401|403)/.test(error.message)) throw error;
+      }
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+    try {
+      const res = await fetch(url, {signal:controller.signal, cache:'no-store'});
+      if (res.ok) return await res.blob();
+    } catch (error) {
+      if (controller.signal.aborted) throw error;
+    } finally { clearTimeout(timer); }
+    if (worker && !workerFirst) return fromWorker();
     throw new Error('ფოტო ვერ ჩამოიტვირთა: ' + url);
   };
 
@@ -127,7 +128,21 @@
     return {files};
   }
 
-  window.__SSLA_PHOTOS = {mapWithConcurrency, prepareFiles};
+  // React to a gallery image becoming ready, with a timer for cached images
+  // and portals that update thumbnails in place without another load event.
+  function waitForImage(root, timeout) {
+    return new Promise(resolve => {
+      const done = event => {
+        if (event && event.target.tagName !== 'IMG') return;
+        clearTimeout(timer);
+        root.removeEventListener('load',done,true);
+        resolve();
+      };
+      const timer = setTimeout(done,timeout);
+      root.addEventListener('load',done,true);
+    });
+  }
+  window.__SSLA_PHOTOS = {mapWithConcurrency, prepareFiles, waitForImage};
   window.__SSLA_PHOTO_FILE = async (listing, url, attempts = 1, deadline = Infinity) => {
     const key = window.__SSLA_VR_PHOTO_KEY(url);
     const source = key.startsWith('wm/') && listing.raw?.photoRetries?.[key];
@@ -142,11 +157,6 @@
         if (!blob?.size || !/^image\/(?:jpeg|png|webp|avif|gif)$/i.test(blob.type)) throw new Error('Invalid photo');
         const native = /^image\/(?:jpeg|png)$/i.test(blob.type);
         const bitmap = await createImageBitmap(blob);
-        const decoded = pendingDecode.get(blob);
-        if (decoded) {
-          // A sleeping/restarted worker is just a cache miss, not an upload failure.
-          try { chrome.runtime.sendMessage({type:'VHOME_PHOTO_DECODED', ...decoded}).catch(() => {}); } catch {}
-        }
         if (native) { bitmap.close(); return blob; }
         const canvas = document.createElement('canvas');
         try {

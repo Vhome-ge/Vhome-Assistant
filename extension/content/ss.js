@@ -7,7 +7,7 @@
   document.getElementById('ss-listing-assistant')?.remove();
 
   const { saveDraft, getDraft } = window.__SSLA_DRAFT;
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const wait = window.__SSLA_WAIT || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const isListingPage = () => location.href.includes('/udzravi-qoneba/') && !location.href.includes('/create') && Boolean(inferListingId(location.href));
   const isCreatePage = () => !isListingPage() && looksLikeRealPlacementPage();
@@ -93,7 +93,7 @@
       const listing = await extractSsListingFromPage();
       await saveDraft(listing);
       status(summary(listing) + '\n\nDraft შენახულია.');
-      window.__SSLA_LOG_UI.destinations(panel(), listing);
+      window.__SSLA_LOG_UI.destinations(panel(), listing, next => status(summary(next)));
     } catch (error) {
       status('შეცდომა: ' + (error.message || error));
     }
@@ -101,7 +101,7 @@
 
   async function previewDraft() {
     let draft;
-    try { draft = await getDraft(); }
+    try { draft = await getDraft({box:panel(), status}); }
     catch (error) { return status('შეცდომა: ' + error.message, 'error'); }
     status(draft ? summary(draft) + '\n\n' + JSON.stringify(draft, null, 2).slice(0, 2500) : 'Draft არ არის შენახული');
   }
@@ -362,13 +362,17 @@
 
   function ssGallery() {
     return Array.from(document.images).filter(img => {
-      const controls = img.parentElement?.textContent || '';
+      const tile = img.parentElement;
+      if (!tile) return false;
+      const actions = tile.querySelector('.action-list');
+      if (actions?.querySelector('.icon-rotate_right') && actions.querySelector('.icon-delete')) return true;
+      const controls = tile.textContent || '';
       return controls.includes('rotate_right') && controls.includes('delete');
     });
   }
 
   function ssHasUnfinishedDraft() {
-    return Array.from(document.querySelectorAll('main button')).some(b =>
+    return Array.from(document.querySelectorAll('button')).some(b =>
       clean(b.innerText) === 'გააგრძელე განთავსება' && isVisibleForSsClick(b));
   }
 
@@ -392,7 +396,11 @@
     if (gallery.length !== Math.min(listing.images?.length || 0, 15) ||
         gallery.some(src => !/^https:\/\/static\.ss\.ge\//i.test(src)) ||
         !ssDetailsEmpty(listing) || !listing.sourceListingId) {
-      throw new Error('SS-ში უკვე არის მონაცემები. სხვა განცხადების შესავსებად ჯერ გახსენი ცარიელი ფორმა.');
+      // Local previews cannot be reused, but a confirmed replacement can
+      // still start over. Never silently stop on a late or mismatched gallery.
+      if (gallery.length === Math.min(listing.images?.length || 0, 15) &&
+          gallery.every(src => /^(data|blob):/i.test(src)) && panel().querySelector('[data-replace-draft]')) return;
+      throw new Error('SS-ის ფოტოები ან ველები არ ემთხვევა მონახაზს. ძველი ფოტოები არ გამოყენებულა. შევსებისთვის აირჩიეთ ახალი ფორმა ან ჩანაცვლება.');
     }
     const button = panel().querySelector('#ssla-restore');
     status('SS: შენახულია ' + gallery.length + ' ფოტო. გადაამოწმე, რომ ეს იმავე განცხადების ფოტოებია:\n' +
@@ -403,13 +411,13 @@
     button.onclick = window.__SSLA_LOG_UI.command(() => fillFromDraft({ listing, gallery }));
   }
 
-  async function fillFromDraft(restore) {
+  async function fillFromDraft(restore, auto) {
     const box = panel();
     if (box.dataset.filling) return;
     box.dataset.filling = '1';
     box.querySelector('#ssla-restore').hidden = true;
     try {
-      const listing = await getDraft();
+      const listing = await getDraft({box:panel(), status, auto, inspect:ssAutoState});
       if (restore?.gallery && (listing?.source !== restore.listing.source ||
           listing?.sourceListingId !== restore.listing.sourceListingId ||
           listing?.raw?.extractedAt !== restore.listing.raw?.extractedAt)) {
@@ -422,8 +430,13 @@
         if (!clickExactVisibleControl(['გააგრძელე განთავსება'])) throw new Error('SS: ჯერ გახსენი შენახული განცხადება.');
         await wait(900);
       }
-      if (!restore?.gallery && ssGallery().length) return offerSsRestore(listing, ssGalleryKey());
+      if (!restore?.gallery && ssAutoState() === 'occupied') {
+        const state = window.__SSLA_DRAFT.offerReplace(status, listing, ssAutoState, ref => fillFromDraft(null, ref), auto);
+        if (ssGallery().length) offerSsRestore(listing, ssGalleryKey());
+        return state;
+      }
       await ensureCreateForm(listing);
+      if (auto && (!await getDraft({auto}) || ssAutoState() !== 'ready')) return status('SS: ფორმა შეიცვალა. შევსება გამოტოვებულია.', 'warning');
       if (restore?.gallery) {
         const current = ssGalleryKey();
         if (!ssDetailsEmpty(listing) || current.length !== restore.gallery.length || current.some((url, i) => url !== restore.gallery[i])) {
@@ -431,7 +444,7 @@
         }
       } else if (ssGallery().length) return offerSsRestore(listing, ssGalleryKey());
       const result = await window.__SSLA_REVIEW(review => fillForm(listing, !!restore?.gallery, review));
-      window.__SSLA_LOG_UI.showResult(result, status, panel());
+      return window.__SSLA_LOG_UI.showResult(result, status, panel());
     } catch (error) {
       status('შეცდომა: ' + (error.message || error));
     } finally {
@@ -480,8 +493,7 @@
       }
     }
 
-    const seen = visibleSmallTexts().slice(0, 80).join(' | ');
-    throw new Error('დეტალური ფორმა ჯერ არ გამოჩნდა. ჩანს: ' + seen + (window.__SSLA_WIZARD_CLICK_ERROR ? ' | Wizard click: ' + window.__SSLA_WIZARD_CLICK_ERROR : ''));
+    throw new Error('SS: დეტალური ფორმა არ გამოჩნდა. გადაამოწმეთ ქონების და გარიგების ტიპები.');
   }
 
   async function waitForDetailsOrAdvance(maxClicks = 4) {
@@ -612,6 +624,7 @@
   }
 
   async function setImages(listing, filled, skipped, prepared) {
+    window.__SSLA_DRAFT.phase?.('photos');
     if (ssGallery().length) return skipped.push('ფოტოები: გალერეა ცარიელი არ არის; ატვირთვა გამოტოვებულია');
     if (!listing.images?.length) return skipped.push('ფოტოები: არ არის');
     const input = await waitForSsFileInput();
@@ -622,18 +635,26 @@
       const {files, error} = await pending;
       if (error) return skipped.push(error);
       for (const file of files) dt.items.add(file);
+      await window.__SSLA_DRAFT.assertCurrent(listing);
       if (!input.isConnected || input.disabled || input.files?.length || ssGallery().length) return skipped.push('ფოტოები: ფორმა შეიცვალა; ატვირთვა გამოტოვებულია');
       input.files = dt.files;
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
       let count = 0;
-      for (let check = 0; check < 48; check++) {
-        await wait(250);
+      const deadline = performance.now() + 12000;
+      while (true) {
         const photos = ssGallery();
         count = new Set(photos.filter(img => img.complete && img.naturalWidth > 0).map(img => img.currentSrc || img.src)).size;
-        if (photos.length > dt.files.length || count === dt.files.length || !input.isConnected && !photos.length) break;
+        // SS can remount the file input before rendering its gallery.
+        if (photos.length > dt.files.length || count === dt.files.length || performance.now() >= deadline) break;
+        await window.__SSLA_PHOTOS.waitForImage(document,250);
       }
-      if (count === dt.files.length && ssGallery().length === count) filled.push('ფოტოები (' + count + ')');
+      const gallery = ssGallery();
+      if (count > 0 && count === dt.files.length && gallery.length === count) {
+        if (gallery.some(img => /^(data|blob):/i.test(img.currentSrc || img.src))) {
+          skipped.push('ფოტოები: ფორმაში ჩანს ' + count + '/' + dt.files.length + '; სერვერზე შენახვა შესამოწმებელია');
+        } else filled.push('ფოტოები (' + count + ')');
+      }
       else skipped.push('ფოტოები: SS-ის გალერეაში ვერ დადასტურდა (' + count + '/' + dt.files.length + ')');
       if (sourceUrls.length > urls.length) skipped.push('ფოტოები: SS-ის 15-სურათიანი ლიმიტის გამო გამოტოვებულია ' + (sourceUrls.length - urls.length) + ' ფოტო');
     } catch (error) {
@@ -728,6 +749,8 @@
     }
     const out = label === 'ქუჩა' ? addressStreetVariants(value) : [raw];
     if (label === 'ქუჩა') {
+      const lane = raw.match(/^(.+?)\s+[IVXL]+\s+(?:ჩიხი|შესახვევი)$/u);
+      if (lane) out.unshift(lane[1]);
       const kind = ssStreetKind(raw);
       const base = raw
         .replace(/^(?:ოთარ|შოთა|ილია|აკაკი|გიორგი|დავით|ნიკო|პეტრე|სანდრო|ზურაბ|მიხეილ|ალექსანდრე)\s+([ა-ჰ]+შვილის(?:\s+(?:ქ\.?|ქუჩა))?)/u, '$1')
@@ -827,7 +850,8 @@
 
   function englishStreetToGeorgianVariants(value) {
     const raw = clean(value);
-    if (!/[A-Za-z]/.test(raw)) return [];
+    // Roman lane numbers do not make a Georgian street name English.
+    if (!/[A-Za-z]/.test(raw) || /[ა-ჰ]/u.test(raw)) return [];
     const noNumber = raw.replace(/\s+\d+[\wა-ჰ-]*$/u, '');
     const bases = [dropEnglishStreetSuffix(noNumber)];
     const out = [];
@@ -1261,8 +1285,51 @@
     return true;
   }
 
+  // The current SS wizard keeps all three groups in one container. Select
+  // within the heading's own row, even in a scrolled or background tab.
+  function ssChoice(heading, value) {
+    const root = document.getElementById('create-app-type');
+    const title = [...(root?.children || [])].find(el =>
+      clean(el.textContent).replace(/^აირჩიეთ? /,'') === heading && isVisibleForSsClick(el));
+    const row = title?.nextElementSibling;
+    const options = [...(row?.children || [])].filter(el => isVisibleForSsClick(el) &&
+      !el.matches('a, [type="submit"]') && !el.querySelector('a, input, button[type="submit"]'));
+    const matches = options.filter(el => ssWizardCardLabel(el) === value);
+    if (matches.length !== 1) return null;
+    const card = matches[0];
+    const flag = card.getAttribute('aria-pressed') ?? card.getAttribute('aria-checked');
+    // SS uses a distinct class for its selected tile; no hardcoded CSS hashes.
+    const selected = flag != null ? flag === 'true' : options.length >= 3 &&
+      options.every(el => el === card || el.className !== card.className) &&
+      new Set(options.filter(el => el !== card).map(el => el.className)).size === 1;
+    return {card, selected};
+  }
+
+  async function selectSsChoice(heading, value) {
+    const read = () => ssChoice(heading, value);
+    const choice = await window.__SSLA_WAIT_STABLE(() => read()?.card, 4500, 150);
+    if (!choice) throw new Error('SS: ვერ მოიძებნა ' + heading + ': ' + value);
+    const confirmed = () => detailsReady() || read()?.selected;
+    if (!confirmed()) mouseClick(choice);
+    if (await window.__SSLA_WAIT_STABLE(confirmed, 1800, 160)) return;
+    const retry = read();
+    if (retry && !retry.selected && !ssHasUnfinishedDraft()) await clickSsWizardCard(value,retry.card);
+    if (!await window.__SSLA_WAIT_STABLE(confirmed, 3000, 160)) {
+      throw new Error('SS: ვერ დადასტურდა ' + heading + ': ' + value);
+    }
+  }
+
   async function fillSsFirstWizardPage(listing) {
     const propertyType = mapSsFirstStepPropertyType(listing.propertyType || 'ბინა');
+    if (document.querySelector('#create-app-type .icon-domain, #create-app-type .icon-home_work')) {
+      if (!ssChoice('უძრავი ქონების ტიპი',propertyType) && ssChoice('კატეგორია','უძრავი ქონება')) {
+        await selectSsChoice('კატეგორია','უძრავი ქონება');
+      }
+      await selectSsChoice('უძრავი ქონების ტიპი',propertyType);
+      if (!detailsReady()) await selectSsChoice('გარიგების ტიპი',listing.dealType || 'იყიდება');
+      if (!detailsReady() && !ssHasUnfinishedDraft()) clickWizardNext();
+      return;
+    }
     const text = clean(document.body.innerText || '');
     if (text.includes('აირჩიე კატეგორია')) {
       await clickSsWizardCard('უძრავი ქონება') || clickSectionCard('აირჩიე კატეგორია', 'უძრავი ქონება');
@@ -1300,8 +1367,8 @@
     return true;
   }
 
-  async function clickSsWizardCard(value) {
-    const card = findWizardCard(value);
+  async function clickSsWizardCard(value, scopedCard) {
+    const card = scopedCard || findWizardCard(value);
     if (!card) {
       window.__SSLA_WIZARD_CLICK_ERROR = 'Card not found: ' + value;
       return false;
@@ -1476,12 +1543,12 @@
   }
 
   function clickWizardNext() {
-    const labels = ['გაგრძელება', 'შემდეგი', 'დადასტურება'];
+    if (detailsReady() || ssHasUnfinishedDraft()) return false;
+    const labels = ['გაგრძელება', 'შემდეგი'];
     const target = Array.from(document.querySelectorAll('button, [role="button"]'))
       .filter((el) => {
         if (!isVisibleForSsClick(el) || el.disabled || el.getAttribute('aria-disabled') === 'true' || isAssistantElement(el)) return false;
-        const label = clean(el.innerText || el.textContent);
-        return labels.some((item) => label.includes(item));
+        return !el.closest('a,header,nav,footer') && labels.includes(ssWizardCardLabel(el));
       })
       .sort((a, b) => {
         const ar = a.getBoundingClientRect();
@@ -1860,5 +1927,11 @@
   panel();
   window.addEventListener('popstate', () => setTimeout(updateButtonHints, 300));
   setInterval(updateButtonHints, 1500);
+  function ssAutoState() {
+    if (ssHasUnfinishedDraft() || ssGallery().length) return 'occupied';
+    if (!isCreatePage() || !(detailsReady() || /აირჩიე(?:თ)? (?:კატეგორია|უძრავი ქონების ტიპი|გარიგების ტიპი)/.test(document.body.innerText))) return;
+    return window.__SSLA_DRAFT.hasValues(document.querySelector('main') || document) ? 'occupied' : 'ready';
+  }
+  if (location.pathname === '/ka/udzravi-qoneba/create') window.__SSLA_DRAFT.autoFill(status, ssAutoState, auto => fillFromDraft(null, auto));
   try { sessionStorage.removeItem('ssListingAssistantPendingFill'); } catch {}
 })();

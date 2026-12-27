@@ -20433,6 +20433,13 @@ window.__SSLA_ADDRESS_DB = {
       "district": "ორთაჭალა",
       "aliases": [
         {
+          "source": "vhome.ge",
+          "value": "1-ლი ჩიხი თაბორის მთა",
+          "language": "ka",
+          "confidence": 1,
+          "note": "Ortachala, first lane only"
+        },
+        {
           "source": "osm_auto_match",
           "value": "თაბორის მთის I ჩიხი",
           "language": "en",

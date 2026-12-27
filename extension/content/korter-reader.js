@@ -237,7 +237,7 @@ window.__SSLA_KORTER_READER = function ({
     const addressForMapping = clean(rawAddress)
       .replace(/\s*\((?:ბლოკი|block|блок)[^)]*\)\s*$/iu, '')
       .replace(/\s+(?:ბლოკი|block|блок)\s+[^,]+$/iu, '');
-    const mappedAddress = extractVrAddress([addressForMapping, city].filter(Boolean).join(', '));
+    const mappedAddress = extractVrAddress([addressForMapping, city].filter(Boolean).join(', '), '', {structuredOnly:true});
     const district = districtFromKorter || mappedAddress.district;
     mappedAddress.district = district;
     mappedAddress.raw = rawAddress || mappedAddress.raw;

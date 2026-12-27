@@ -7,7 +7,7 @@
   document.getElementById('myhome-listing-assistant')?.remove();
 
   const { saveDraft, getDraft } = window.__SSLA_DRAFT;
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const wait = window.__SSLA_WAIT || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
 
   function panel() {
@@ -62,7 +62,7 @@
 
   async function previewDraft() {
     let draft;
-    try { draft = await getDraft(); }
+    try { draft = await getDraft({box:panel(), status}); }
     catch (error) { return status('შეცდომა: ' + error.message, 'error'); }
     status(draft ? summary(draft) + '\n\n' + JSON.stringify(draft, null, 2).slice(0, 2600) : 'Draft არ არის შენახული. ჯერ SS/MyHome listing-ზე დააჭირე “განცხადების აღება”.');
   }
@@ -86,7 +86,7 @@
       if (listing.propertyType === 'ბინა' && !(listing.rooms > 0)) missing.push('ოთახები');
       status(summary(listing) + '\n\nDraft შენახულია.' +
         (missing.length ? '\nწყაროში ვერ დადასტურდა: ' + missing.join(', ') : ''), missing.length ? 'warning' : 'success');
-      window.__SSLA_LOG_UI.destinations(panel(), listing);
+      window.__SSLA_LOG_UI.destinations(panel(), listing, next => status(summary(next)));
     } catch (error) { status('შეცდომა: ' + (error.message || error)); }
   }
 
@@ -530,22 +530,30 @@
   function firstMatch(text, regex) { return clean(String(text || '').match(regex)?.[1] || ''); }
   function numberFrom(text) { const n = Number(clean(text).replace(/[^\d.,]/g, '').replace(/,/g, '')); return Number.isFinite(n) && n > 0 ? n : null; }
 
-  async function fillMyHomeFromDraft() {
+  async function fillMyHomeFromDraft(event, auto) {
     const box = panel();
     if (box.dataset.filling) return;
     box.dataset.filling = '1';
     try {
       if (!isMyHomeCreatePage()) throw new Error('ჯერ გახსენი MyHome-ის განცხადების დამატების გვერდი.');
       if (myHomeNeedsLogin()) return showMyHomeLogin();
-      const listing = await getDraft();
+      const listing = await getDraft({box:panel(), status, auto, inspect:myHomeAutoState});
       if (!listing) throw new Error('Draft ვერ მოიძებნა. ჯერ SS/MyHome listing-ზე დააჭირე “განცხადების აღება”.');
       status('ვავსებ MyHome ფორმას...\n' + summary(listing));
       if (!await myHomeOptionsReady(listing)) {
         if (myHomeNeedsLogin()) return showMyHomeLogin();
         return status('MyHome: ქონების ან გარიგების ტიპის არჩევა ჯერ შეუძლებელია. ფორმა უცვლელია.', 'warning');
       }
+      if (myHomeAutoState() === 'occupied') {
+        const prices = [findInputByLabel('სრული ფასი'), findInputByLabel('კვ. ფასი')];
+        if (auto || myHomePhotoState().count || window.__SSLA_DRAFT.hasValues(document.querySelector('main') || document,
+            el => myHomeDefault(el) || prices.includes(el))) {
+          return window.__SSLA_DRAFT.offerReplace(status, listing, myHomeAutoState, ref => fillMyHomeFromDraft(null, ref), auto);
+        }
+      }
+      if (auto && (!await getDraft({auto}) || myHomeAutoState() !== 'ready')) return status('MyHome: ფორმა შეიცვალა. შევსება გამოტოვებულია.', 'warning');
       const result = await window.__SSLA_REVIEW(review => fillMyHome(listing, review));
-      window.__SSLA_LOG_UI.showResult(result, status, panel());
+      return window.__SSLA_LOG_UI.showResult(result, status, panel());
     } catch (error) { status('შეცდომა: ' + (error.message || error)); }
     finally { delete box.dataset.filling; }
   }
@@ -598,6 +606,12 @@
       }});
     }
     const byLabels = (...labels) => () => labels.map(findInputByLabel).find(el => el && !el.disabled);
+    const sourceUrls = normalizeImageUrls(Array.isArray(listing.images) ? listing.images : [], listing);
+    const urls = sourceUrls.slice(0, 16);
+    // Prepare files while the form resolves its address. Upload only after
+    // checking the current draft and the freshly rendered gallery below.
+    const pending = window.__SSLA_PHOTOS.prepareFiles(listing, urls)
+      .catch(() => ({error:'ფოტოები: მომზადება ვერ მოხერხდა'}));
     const isCommercial = /კომერც/.test(clean(listing.propertyType) + ' ' + clean(listing.title));
     clickChip('უძრავი ქონების ტიპი', mapPropertyType(listing.propertyType), 'უძრავი ქონების ტიპი', filled, skipped);
     clickChip('გარიგების ტიპი', mapDealType(listing.dealType), 'გარიგების ტიპი', filled, skipped);
@@ -627,11 +641,13 @@
       : (skipped.push('მდებარეობა: წყაროდან ქალაქი ვერ განისაზღვრა'), false);
     const streetEnabled = cityFilled && await waitForMyHomeFieldEnabled('ქუჩა');
     if (streetEnabled) {
+      window.__SSLA_DRAFT.phase?.('street');
       const streetFilled = await fillMyHomeStreet(myHomeStreet, houseNumber, filled, skipped);
+      window.__SSLA_DRAFT.phase?.('fields');
       if (streetFilled && await waitForMyHomeFieldEnabled('ქუჩის ნომერი')) {
         write('ქუჩის ნომერი', houseNumber, byLabels('ქუჩის ნომერი'), {numeric:false, retry:false});
       } else if (houseNumber) {
-        skipped.push('ქუჩის ნომერი: ქუჩა ვერ დადასტურდა, ველი დაბლოკილია');
+        skipped.push('ქუჩის ნომერი: ქუჩა ვერ დადასტურდა; ნომერი არ ჩაწერილა');
       }
     } else {
       if (myHomeStreet) skipped.push('ქუჩა: მდებარეობა ვერ დადასტურდა, ველი დაბლოკილია');
@@ -653,15 +669,19 @@
       return inputs.find(el => clean(el.placeholder || el.getAttribute('aria-label')).includes('დაწერეთ დამატებითი აღწერა')) ||
         (inputs.length === 1 ? inputs[0] : null);
     }, {numeric:false});
-    clickMyHomeFeatures(listing, filled, skipped);
-    await setImages(listing, filled, skipped);
+    const features = await clickMyHomeFeatures(listing, skipped);
+    await setImages(listing, filled, skipped, {sourceUrls, urls, pending});
     checks.push(
       {label:'მდებარეობა', expected:city, find:byLabels('მდებარეობა'), matches:el => !!clean(el.value) && normalizeMyHomeCity(el.value) === normalizeMyHomeCity(city)},
       {label:'ქუჩა', expected:myHomeStreet, find:byLabels('ქუჩა'),
         matches:el => myHomeStreetOptionMatches(el.value, normalizeAutocompleteText(myHomeStreet))}
     );
     await review.verify({filled, skipped}, checks);
-    if (price && !verifyMyHomeUsdPrice(price)) {
+    for (const [label, option] of features) {
+      if (myHomeFeatureSelected(myHomeFeatureControl(option))) filled.push(label + ': ' + option);
+      else skipped.push(label + ': მონიშვნა ვერ დადასტურდა');
+    }
+    if (price && !verifyMyHomeUsdPrice(price) && !await window.__SSLA_WAIT_STABLE(() => verifyMyHomeUsdPrice(price), 2500, 250)) {
       skipped.push('შეცდომა: USD ფასი საბოლოო გადამოწმებაზე შეიცვალა; გადაამოწმეთ თანხა და ვალუტა');
     } else if (price) filled.push('ფასი: ' + price + ' USD');
     return { filled, skipped };
@@ -708,6 +728,15 @@
     // In the current form the green pill slides behind two transparent controls.
     const options = [usd, gel].filter(el => el.classList.contains('text-white'));
     if (options.length !== 1) return '';
+    // In a background tab Chrome can freeze the transition at its GEL
+    // coordinates. Read the explicit endpoint and selected label together.
+    const pill = sliders[0].classList;
+    const right = pill.contains('left-[calc(100%-40px)]');
+    const left = pill.contains('left-0');
+    if (document.hidden && (right || left)) {
+      if (right === left || (right ? usd : gel) !== options[0]) return '';
+      return clean(options[0].textContent);
+    }
     const slider = sliders[0].getBoundingClientRect();
     const option = options[0].getBoundingClientRect();
     const offset = Math.abs(slider.left + slider.width / 2 - option.left - option.width / 2);
@@ -780,7 +809,7 @@
     const confirmedUsd = await window.__SSLA_WAIT_STABLE(() => {
       const field = findInputByLabel('სრული ფასი');
       return field && !field.disabled && !field.readOnly && myHomePriceCurrency(field) === '$' && field;
-    }, 1500, 200);
+    }, 4500, 200);
     if (!confirmedUsd) {
       input = findInputByLabel('სრული ფასი');
       if (input && !input.value && previous && currency && myHomePriceCurrency(input) === currency) {
@@ -829,6 +858,7 @@
   }
   function mapMyHomeFeature(label) {
     const text = clean(label);
+    if (text === 'ელექტროობა') return 'ელექტროენერგია';
     if (text === 'ცენტ. გათბობა') return 'ცენტრალური გათბობა';
     if (text === 'კონდიციონერი') return 'კონდინციონერი';
     if (text === 'გარაჟი') return 'ავტოფარეხი';
@@ -836,12 +866,41 @@
     if (text === 'საკაბელო ტელევიზია') return 'ტელევიზია';
     return text;
   }
-  function clickMyHomeFeatures(listing, filled, skipped) {
-    const unsupported = new Set(['მინა-პაკეტი']);
-    for (const label of Object.keys(listing.features || {})) {
-      if (unsupported.has(label)) continue;
-      clickChip('დამატებითი ინფორმაცია', mapMyHomeFeature(label), label, filled, skipped);
+  function myHomeFeatureControl(option) {
+    const root = document.querySelector('[data-test-id="add-statement-optional-features"]') ||
+      sectionByHeading('დამატებითი ინფორმაცია') || document;
+    const matches = [...root.querySelectorAll('.checkbox-button, label, [role="checkbox"], [role="radio"], button[type="button"]')]
+      .filter(el => !el.closest('#myhome-listing-assistant') && isVisibleForMyHomeClick(el) &&
+        clean(el.innerText) === option)
+      .map(el => el.closest('.checkbox-button') || el);
+    return new Set(matches).size === 1 ? matches[0] : null;
+  }
+  function myHomeFeatureSelected(el) {
+    return !!el && (el.matches('[aria-checked="true"],[aria-pressed="true"],[data-state="checked"]') ||
+      !!el.querySelector('input:checked') || el.classList.contains('myhome:luk-border-primary-col-green-100') ||
+      el.classList.contains('luk-border-primary-col-blue-100'));
+  }
+  async function clickMyHomeFeatures(listing, skipped) {
+    const features = new Map();
+    for (const [label, enabled] of Object.entries(listing.features || {})) {
+      if (!enabled || (label === 'აივანი' && Number(listing.balconyLoggiaCount) > 0)) continue;
+      const option = mapMyHomeFeature(label);
+      const control = myHomeFeatureControl(option);
+      if (!control) {
+        skipped.push(label + ': ზუსტი არჩევანი არ არის ან დამატებითი მონაცემია საჭირო; შესამოწმებელია');
+        continue;
+      }
+      features.set(label, option);
+      if (myHomeFeatureSelected(control)) continue;
+      mouseClick(control);
+      // MyHome rewrites the selected array on every click. Wait for its
+      // render before changing the next item; never toggle an uncertain one twice.
+      const end = performance.now() + 1600;
+      while (!myHomeFeatureSelected(myHomeFeatureControl(option)) && performance.now() < end) {
+        await wait(40);
+      }
     }
+    return features;
   }
   function streetOnly(v) { return normalizeStreetName(clean(v).replace(/ქ\.?$/,'ქ.').replace(/\s+\d+[\wა-ჰ-]*$/u, '').replace(/[,.]+$/g, '').replace(/\s+ქ$/,' ქ.')); }
   function houseNumberFromStreet(v) { return clean(v).match(/\s+(\d+[\wა-ჰ-]*)$/u)?.[1] || ''; }
@@ -917,6 +976,16 @@
     await wait(250);
   }
 
+  function openMyHomeSearch(input, query) {
+    input.focus();
+    // Inactive tabs can set activeElement without dispatching focusin.
+    if (!document.hasFocus()) input.dispatchEvent(new FocusEvent('focusin', { bubbles:true }));
+    input.click();
+    setNativeValue(input, query);
+    input.dispatchEvent(new InputEvent('input', { bubbles:true, data:query, inputType:'insertText' }));
+    input.dispatchEvent(new Event('change', { bubbles:true }));
+  }
+
   async function fillAutocomplete(label, value, niceLabel, filled, skipped, options = {}) {
     const input = findInputByLabel(label);
     if (!input || input.disabled) {
@@ -928,21 +997,37 @@
       return false;
     }
     input.scrollIntoView({ block: 'center', inline: 'center' });
-    input.focus();
     const variants = Array.isArray(options.variants) && options.variants.length ? options.variants : autocompleteVariants(String(value));
-    for (const variant of variants.map(clean).filter(Boolean)) {
-      setNativeValue(input, variant);
-      input.dispatchEvent(new InputEvent('input', { bubbles: true, data: variant, inputType: 'insertText' }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      await wait(900);
-      const option = options.findOption ? options.findOption(input, variant, String(value)) : findMyHomeAutocompleteOption(input, variant) || findMyHomeAutocompleteOption(input, String(value));
-      if (option) {
-        mouseClick(option);
-        await wait(500);
-        if (typeof options.confirm === 'function' && !(await options.confirm())) continue;
-        filled.push(niceLabel + ': ' + value);
-        return true;
+    const queries = variants.map(clean).filter(Boolean);
+    if (queries.length === 1 && !input.value) queries.push(queries[0]);
+    let edited = false;
+    const watch = event => { if (event.isTrusted) edited = true; };
+    input.addEventListener('input', watch);
+    try {
+      for (const [index, variant] of queries.entries()) {
+        if (index) {
+          if (edited || !input.isConnected || clean(input.value) !== queries[index-1]) break;
+          input.blur();
+          await wait(100);
+          if (edited || !input.isConnected || (input.value && clean(input.value) !== queries[index-1])) break;
+        }
+        openMyHomeSearch(input, variant);
+        const option = await window.__SSLA_WAIT_STABLE(() => {
+          if (!input.isConnected || clean(input.value) !== variant) return null;
+          return options.findOption ? options.findOption(input, variant, String(value)) :
+            findMyHomeAutocompleteOption(input, variant) || findMyHomeAutocompleteOption(input, String(value));
+        }, 7500, 100);
+        if (edited) break;
+        if (option) {
+          mouseClick(option);
+          if (typeof options.confirm === 'function' && !(await options.confirm())) continue;
+          if (normalizeAutocompleteText(findInputByLabel(label)?.value) !== normalizeAutocompleteText(value)) continue;
+          filled.push(niceLabel + ': ' + value);
+          return true;
+        }
       }
+    } finally {
+      input.removeEventListener('input', watch);
     }
     skipped.push(niceLabel + ': ვარიანტი ვერ მოიძებნა/ვერ დადასტურდა (' + value + ')');
     return false;
@@ -968,17 +1053,34 @@
       return false;
     }
     input.scrollIntoView({ block: 'center', inline: 'center' });
-    input.focus();
-    for (const variant of autocompleteVariants(street)) {
-      setNativeValue(input, variant);
-      input.dispatchEvent(new InputEvent('input', { bubbles: true, data: variant, inputType: 'insertText' }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      await wait(900);
-      const option = findMyHomeStreetOption(input, variant, houseNumber);
+    const field = input.closest('[data-test-id="add-statement-street-id"]');
+    const variants = autocompleteVariants(street);
+    const choices = () => Array.from(field?.querySelectorAll('li,[role="option"]') || [])
+      .filter(isVisibleForMyHomeClick).map(myHomeStreetOptionLabel).join('\n');
+    for (const [index,variant] of variants.entries()) {
+      const before = choices();
+      openMyHomeSearch(input, variant);
+      let last = '', since = 0;
+      const nextQuery = {};
+      const option = await window.__SSLA_WAIT_STABLE(() => {
+        if (!input.isConnected || clean(input.value) !== variant) return null;
+        const match = findMyHomeStreetOption(input, variant, houseNumber);
+        if (match) return match;
+        // Advance only after a new, settled response for this search.
+        // Keep the full timeout for stale, empty, slow or final responses.
+        if (!field || index === variants.length-1) return null;
+        const current = choices();
+        if (current !== last) { last = current; since = performance.now(); }
+        return current && current !== before && performance.now()-since >= 900 &&
+          normalizeAutocompleteText(current).includes(normalizeAutocompleteText(variant)) ? nextQuery : null;
+      }, 5000, 100);
+      if (!input.isConnected || clean(input.value) !== variant) break;
+      if (option === nextQuery) continue;
       if (option) {
         mouseClick(option);
+        if (!await waitForMyHomeFieldEnabled('ქუჩის ნომერი') ||
+            !myHomeStreetOptionMatches(findInputByLabel('ქუჩა')?.value, normalizeAutocompleteText(street))) break;
         filled.push('ქუჩა: ' + street);
-        await wait(500);
         return true;
       }
     }
@@ -991,11 +1093,12 @@
     const wanted = normalizeAutocompleteText(street);
     if (!wanted) return null;
     const inputRect = input.getBoundingClientRect();
-    const lists = Array.from(document.querySelectorAll('ul, [role="listbox"]'))
+    const field = input.closest('[data-test-id="add-statement-street-id"]');
+    const lists = Array.from((field || document).querySelectorAll('ul, [role="listbox"]'))
       .filter((el) => el.offsetParent && !el.closest('#myhome-listing-assistant'))
       .filter((el) => normalizeAutocompleteText(clean(el.innerText || el.textContent)).includes(wanted))
       .sort((a, b) => Math.abs(a.getBoundingClientRect().top - inputRect.bottom) - Math.abs(b.getBoundingClientRect().top - inputRect.bottom));
-    const scope = lists[0] || document;
+    const scope = lists[0] || field || document;
     const candidates = Array.from(scope.querySelectorAll('[role="option"], li, div, span'))
       .filter((el) => el.offsetParent && !el.closest('#myhome-listing-assistant'))
       .map((el) => ({ el, text: myHomeStreetOptionLabel(el) }))
@@ -1036,6 +1139,14 @@
   function findMyHomeAutocompleteOption(input, text) {
     const value = clean(text).toLowerCase();
     const normalized = normalizeAutocompleteText(value);
+    const field = input.closest('[data-test-id="add-statement-location-id"]');
+    if (field) {
+      // District rows also contain the city as a subtitle.
+      const matches = [...field.querySelectorAll('li,[role="option"]')].filter(row =>
+        isVisibleForMyHomeClick(row) &&
+        normalizeAutocompleteText(row.querySelector('span')?.innerText || row.innerText) === normalized);
+      return matches.length === 1 ? matches[0] : null;
+    }
     const inputRect = input.getBoundingClientRect();
     const lists = Array.from(document.querySelectorAll('ul, [role="listbox"]'))
       .filter((el) => el.offsetParent && !el.closest('#myhome-listing-assistant'))
@@ -1179,7 +1290,8 @@
 
   function englishStreetToGeorgianVariants(value) {
     const raw = clean(value);
-    if (!/[A-Za-z]/.test(raw)) return [];
+    // Roman lane numbers do not make a Georgian street name English.
+    if (!/[A-Za-z]/.test(raw) || /[ა-ჰ]/u.test(raw)) return [];
     const noNumber = raw.replace(/\s+\d+[\wა-ჰ-]*$/u, '');
     const bases = [dropEnglishStreetSuffix(noNumber)];
     const out = [];
@@ -1255,18 +1367,18 @@
   }
 
   function findInputByLabel(label) { const direct = Array.from(document.querySelectorAll('input, textarea')).find((el) => el.offsetParent && !el.disabled && clean(el.getAttribute('aria-label') || el.placeholder) === label); if (direct) return direct; const labelled = Array.from(document.querySelectorAll('label')).find((el) => el.offsetParent && clean(el.innerText || el.textContent) === label); const byFor = labelled?.htmlFor ? document.getElementById(labelled.htmlFor) : null; if (byFor instanceof HTMLInputElement || byFor instanceof HTMLTextAreaElement) return byFor.disabled ? null : byFor; const box = labelled?.parentElement; const labelledInput = box?.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled])'); if (labelledInput) return labelledInput; const candidates = Array.from(document.querySelectorAll('div')).filter((el) => el.offsetParent && clean(el.innerText || el.textContent).includes(label)).map((el) => ({ el, input: el.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled])') })).filter((item) => item.input && clean(item.el.innerText || item.el.textContent).length <= 100).sort((a, b) => area(a.el) - area(b.el)); return candidates[0]?.input || null; }
-  async function setImages(listing, filled, skipped) {
-    const sourceUrls = normalizeImageUrls(Array.isArray(listing.images) ? listing.images : [], listing);
-    const urls = sourceUrls.slice(0, 16);
+  async function setImages(listing, filled, skipped, {sourceUrls, urls, pending}) {
+    window.__SSLA_DRAFT.phase?.('photos');
     if (!urls.length) return skipped.push('ფოტოები: არ არის');
     if (myHomeNeedsLogin()) return skipped.push('ფოტოები: საჭიროა MyHome-ის ავტორიზაცია');
     const input = findFileInput();
     if (input) {
       if (myHomePhotoState().count) return skipped.push('ფოტოები: გალერეა ცარიელი არ არის; დუბლირების თავიდან ასაცილებლად ატვირთვა გამოტოვებულია');
       const dt = new DataTransfer();
-      const {files, error} = await window.__SSLA_PHOTOS.prepareFiles(listing, urls);
+      const {files, error} = await pending;
       if (error) return skipped.push(error);
       for (const file of files) dt.items.add(file);
+      await window.__SSLA_DRAFT.assertCurrent(listing);
       const target = findFileInput();
       if (myHomeNeedsLogin() || !target || target.disabled || target.files?.length || myHomePhotoState().count) {
         return skipped.push('ფოტოები: MyHome-ის ფორმა შეიცვალა. ატვირთვა გამოტოვებულია');
@@ -1274,12 +1386,14 @@
       target.files = dt.files;
       target.dispatchEvent(new Event('change', { bubbles: true }));
       let confirmed = false;
-      for (let attempt = 0; attempt < 60; attempt++) {
-        await wait(500);
+      const deadline = performance.now() + 30000;
+      while (true) {
         if (myHomeNeedsLogin()) return skipped.push('ფოტოები: საჭიროა MyHome-ის ავტორიზაცია');
         const state = myHomePhotoState();
         if (state.count > dt.files.length || state.duplicates) break;
         if (state.count === dt.files.length && state.ready === state.count) { confirmed = true; break; }
+        if (performance.now() >= deadline) break;
+        await window.__SSLA_PHOTOS.waitForImage(target.closest('[data-test-id="add-statement-photo-upload"]') || document,500);
       }
       if (confirmed) filled.push('ფოტოები (' + dt.files.length + ')');
       else skipped.push('ფოტოები: გალერეაში ატვირთვა ვერ დადასტურდა (' + myHomePhotoState().ready + '/' + dt.files.length + '); ავტომატური გამეორება გამორთულია');
@@ -1343,4 +1457,21 @@
   panel();
   window.addEventListener('popstate', () => setTimeout(updateMyHomeButtonHints, 300));
   setInterval(updateMyHomeButtonHints, 1500);
+  function myHomeDefault(el) {
+    if (el.tagName !== 'INPUT' || el.type !== 'text') return false;
+    const section = el.closest('[data-test-id]')?.getAttribute('data-test-id');
+    if (section === 'add-statement-contact-phone') return true;
+    if (el.getBoundingClientRect().width > 0) return false;
+    const label = clean(el.parentElement?.textContent);
+    return (section === 'add-statement-section-location' &&
+        /^mainInformationSection:(latitude|longitude|duration)$/.test(label)) ||
+      (section === 'add-statement-section-price-and-area' && label.startsWith('ფასი შეთანხმებით ფილდი დამალული'));
+  }
+  function myHomeAutoState() {
+    if (myHomeNeedsLogin()) return 'login';
+    if (!sectionByHeading('გარიგების ტიპი') || !sectionByHeading('უძრავი ქონების ტიპი')) return;
+    if (myHomePhotoState().count || window.__SSLA_DRAFT.hasValues(document.querySelector('main') || document, myHomeDefault)) return 'occupied';
+    return 'ready';
+  }
+  if (isMyHomeCreatePage()) window.__SSLA_DRAFT.autoFill(status, myHomeAutoState, auto => fillMyHomeFromDraft(null, auto));
 })();

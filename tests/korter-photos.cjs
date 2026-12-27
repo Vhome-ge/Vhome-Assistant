@@ -51,11 +51,12 @@ async function run() {
         if (segment) document.querySelector('main').append(...segment.childNodes);
       });
       await page.locator('#kvla-extract').click();
+      await page.locator('[data-photo-cache]:not([data-photo-cache="loading"])').waitFor({timeout:60000});
       await page.waitForFunction(()=>document.querySelector('#kv-listing-assistant')?.innerText.includes('Draft შენახულია'));
       const draft = await worker.evaluate(async ()=>(await chrome.storage.local.get('ssListingAssistantDraft')).ssListingAssistantDraft);
       console.log('Source',draft.sourceListingId,draft.images.length,'photos,',Object.keys(draft.raw.photoRetries||{}).length,'fallbacks',draft.images[0]);
       assert.equal(draft.images.length,15);
-      assert.equal(Object.keys(draft.raw.photoRetries||{}).length,15);
+      if (!draft.images.every(url=>url.includes('/wm/v3/'))) assert.equal(Object.keys(draft.raw.photoRetries||{}).length,15);
       assert(draft.images.every(url=>url.startsWith('https://media.vhome.ge/vrgeorgia/wm/')));
     }
     async function transfer(mode) {
@@ -107,7 +108,13 @@ async function run() {
         const n = self.calls[i] = (self.calls[i]||0)+1;
         if (fallback) self.backups++;
         if (self.mode==='live') return network(url,init);
-        if (self.mode==='live-fallback') return fallback ? network(url,init) : new Response(null,{status:404});
+        if (self.mode==='live-fallback') {
+          if (url.includes('/wm/v2/') && self.photos.includes(url.replace('/wm/v2/','/wm/v3/'))) {
+            self.backups++;
+            return network(url,init);
+          }
+          return fallback ? network(url,init) : new Response(null,{status:404});
+        }
         if (self.mode==='fresh' && Date.now()-self.posted < 42000) return new Response(null,{status:404});
         if (self.mode==='outage' || (self.mode==='missing' && i===2)) return new Response(null,{status:503});
         if (self.mode==='timeout' && i===0 && n===1) {

@@ -8,7 +8,7 @@ window.__SSLA_VHOME_READER = function ({
 }) {
   function extractVrGeorgiaListing() {
     const schema = readVrListingSchema();
-    const text = clean(((schema && document.querySelector('main')) || document.body).innerText || '');
+    const text = clean((document.querySelector('main') || document.body).innerText.split('Vhome-Assistant-')[0]);
     const listingText = vrListingText(text);
     const detailText = textBetween(listingText, 'დეტალური ინფორმაცია', 'კომფორტი და კომუნიკაციები') || listingText;
     const featureText = textBetween(listingText, 'კომფორტი და კომუნიკაციები', 'ადგილმდებარეობა');
@@ -36,7 +36,7 @@ window.__SSLA_VHOME_READER = function ({
     return normalizeListing({
       source: vrSourceDomain,
       sourceUrl: location.href,
-      sourceListingId: firstMatch(listingText, /ID:\s*(\d{4,})/i) || firstMatch(location.href, /(\d{4,})/),
+      sourceListingId: firstMatch(listingText, /ID:\s*(\d{4,})/i) || firstMatch(location.pathname, /(?:-|\/)(\d{4,})\/?$/) || firstMatch(location.href, /(\d{4,})/),
       propertyType,
       commercialType,
       dealType: inferDealType(title + ' ' + detailText),
@@ -166,13 +166,15 @@ window.__SSLA_VHOME_READER = function ({
     return { value: null, currency: '' };
   }
 
-  function extractVrAddress(text, title = '') {
+  function extractVrAddress(text, title = '', {structuredOnly = false} = {}) {
     const source = clean(text);
-    const addressSource = clean(vrAddressScopedText() || text);
+    const addressSource = structuredOnly ? source : clean(vrAddressScopedText() || text);
     const region = firstKnown(source, ['თბილისი', 'აჭარა', 'იმერეთი', 'კახეთი', 'შიდა ქართლი', 'ქვემო ქართლი', 'სამეგრელო-ზემო სვანეთი', 'გურია', 'რაჭა-ლეჩხუმი', 'მცხეთა-მთიანეთი', 'სამცხე-ჯავახეთი', 'აფხაზეთი']);
     let city = firstKnown(source, ['თბილისი', 'ბათუმი', 'ქუთაისი', 'რუსთავი', 'გორი', 'ზუგდიდი', 'ბაკურიანი', 'გუდაური', 'მცხეთა']) || (region === 'თბილისი' ? 'თბილისი' : '');
     let district = firstKnown(source, ['ვერა', 'ვაკე', 'საბურთალო', 'ლისი', 'დიდი დიღომი', 'დიღომი', 'გლდანი', 'ვარკეთილი', 'ისანი', 'სამგორი', 'ნაძალადევი', 'ორთაჭალა', 'ჩუღურეთი', 'მთაწმინდა', 'ავლაბარი']);
-    let rawStreet = vrFullAddressCandidateFromText(text) || vrAddressCandidateFromAnchor() || vrAddressCandidateFromPage() || vrAddressCandidateFromText(addressSource);
+    // A Korter project can list unrelated streets in nearby developments.
+    let rawStreet = vrFullAddressCandidateFromText(text) ||
+      (!structuredOnly && (vrAddressCandidateFromAnchor() || vrAddressCandidateFromPage())) || vrAddressCandidateFromText(addressSource);
     if (!rawStreet) rawStreet = firstMatch(addressSource, /(?:ქუჩა|მისამართი)[:\s]*([ა-ჰA-Za-z0-9 .'-]{3,80})/u);
     rawStreet = normalizeVrAddressLine(rawStreet, true);
     if (isBadVrStreet(rawStreet)) rawStreet = '';

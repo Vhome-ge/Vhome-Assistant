@@ -1,5 +1,108 @@
 # Vhome-Assistant | Virtual Home
 
+## 1.3.2 - Parallel form filling, shared photo cache and draft recovery
+
+This release includes the development builds 1.1.3 through 1.3.1 below. Fill All opens the other three sites and reports their results separately. Review the address, price, photo count and warnings before publishing. The extension does not publish.
+
+Known limitations: VHome can require a confirmation for an old form. Inactive tabs can still be slower. Korter may restore a previous draft or reject collage photos. SS previews do not guarantee server storage when signed out.
+
+### Restored VHome forms and Korter gallery progress
+
+* Show the site's own VHome confirmation for authorized replacements while the source tab is still selected.
+* Continue past local previews with a visible Korter collage warning without counting them as successful uploads.
+
+## 1.3.1 - Background form timing (unreleased)
+
+* Use worker timers for short waits in hidden create tabs, retaining local fallback and field stability checks.
+
+## 1.3.0 - Korter photo controls (unreleased)
+
+- Support the icon-only failed-upload toolbar, excluding rotation and deletion. Stop on unknown layouts.
+
+## 1.2.9 - Source navigation and Korter upload recovery (unreleased)
+
+- Check the live tab and clicked listing after in-page navigation. Refresh matching recaptures, and distinguish a page mismatch from a changed draft.
+- Retry explicitly failed Korter photos once via identifiable native retry buttons. Never replay batches or click ambiguous controls.
+- Report Korter batch elapsed time alongside form fill time and show street and field progress.
+
+## 1.2.8 - MyHome fill time (unreleased)
+
+- Prepare MyHome files during field entry. Show street search separately and move to the next spelling on fresh, settled nonmatching suggestions.
+
+## 1.2.7 - Fill progress and preferences (unreleased)
+
+- Remember the Fill All replacement checkbox in the current browser profile. Default off; only a user click starts a new batch.
+- Show gallery and field checks during parallel fills, overall elapsed time, and yellow for partial results. Missing price or failed photos are errors.
+- Wake SS and MyHome gallery checks on image load while retaining the final verification and timeout safeguards.
+
+## 1.2.6 - SS recovery checks (unreleased)
+
+- Keep the replacement prompt for local previews. Report mismatched saved galleries and incompatible form data instead of silently stopping.
+
+## 1.2.5 - Retry in a fresh form (unreleased)
+
+- On SS and MyHome, when the current page has no safe reset button, an explicit retry starts one fresh form for the same site and draft. No automatic retry loop.
+
+## 1.2.4 - VHome reset (unreleased)
+
+- Recognize the exact icon-prefixed clear-form label on VHome upload pages and exercise it in both replacement flows.
+
+## 1.2.3 - SS restored listing (unreleased)
+
+- Recognize the current SS start-new button only in the unfinished listing prompt. Test both manual and automatic replacement.
+- Report a skipped house number on MyHome without assuming the control was disabled.
+
+## 1.2.2 - Draft and gallery isolation (unreleased)
+
+- Recheck the current source, capture time and image list before file delivery and each Korter batch. Stop when the draft changes.
+- Offer one-time replacement on create pages using a recognized site reset control. Require an empty, stable form before filling again.
+- Restore recent VHome captures on page reload, retire stale actions, and keep clipboard writes off the critical path.
+- Preserve Georgian street names with Roman lane numbers and match the first Tabori Mountain lane in Ortachala.
+
+## 1.2.1 - Background MyHome search (unreleased)
+
+- Open the city and street menus in inactive tabs, with one bounded retry for initially blank city fields.
+
+## 1.2.0 - MyHome amenities (unreleased)
+
+- Sequence amenity selections, re-read them after photos, and report missing controls rather than clicking headings. Map electricity to the current label.
+
+## 1.1.9 - MyHome address confirmation (unreleased)
+
+- Wait for a stable city and street suggestion, ignore district subtitles, and verify dependent controls before reporting a match.
+
+## 1.1.8 - Automatic and direct filling (unreleased)
+
+- Ignore MyHome account phone and hidden initialization fields and Korter's default city and promotion rank during empty-form checks. Retain draft and gallery guards.
+- Verify MyHome's selected currency and slider destination in background tabs and re-read VHome choice groups after React replaces them.
+- Compare direct and automatic values on the live SS page with network writes blocked via `node tests/fill-all-live.cjs --compare`.
+
+## 1.1.7 - SS gallery readback (unreleased)
+
+- Recognize icon-only photo controls and tolerate replacement of the file input. Report local previews separately from confirmed gallery images.
+
+## 1.1.6 - Confirmed multi-site fill (unreleased)
+
+- Show pending, verified, skipped and failed results from destination tabs. Opening a tab is never a completed fill.
+- Wait for the actual form before claiming a one-shot job; skip occupied forms and preserve the draft after a user edit.
+- Select and verify SS wizard tiles in their own groups, including when scrolled off screen.
+
+## 1.1.5 - VHome photo verification and Korter project addresses (unreleased)
+
+- Check VHome gallery tiles against the original photo count even if the site resets its file input. Ignore default contact placeholders when checking for an empty VHome form.
+- Do not infer a street from neighboring Korter projects when only a district is provided.
+
+## 1.1.4 - Fill empty forms and retry linked drafts (unreleased)
+
+- Open all other portals and start a one-time fill on eligible empty forms. Never publish or repeat on refresh.
+- Allow retry after copying the same listing again. Offer an explicit relink for a different listing.
+- On a missing VHome v3 gallery photo, try the matching watermarked v2 image only for a verified CDN path and HTTP 404.
+
+## 1.1.3 - In-memory gallery preparation (unreleased)
+
+- Start preparing public photos when a listing is copied. Report the ready count separately from upload confirmation.
+- Share verified downloads between destination tabs and retain a small RAM-only snapshot across worker restarts. Discard it on draft replacement or deletion.
+
 ## 1.1.2 - Korter address and photo confirmation
 
 - Wait for a unique, stable street suggestion. Retry with a shorter search while requiring the full mapped street after selection, before filling the house number.

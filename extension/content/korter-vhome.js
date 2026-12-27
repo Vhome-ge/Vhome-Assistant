@@ -7,7 +7,7 @@
   document.getElementById('kv-listing-assistant')?.remove();
 
   const { saveDraft, getDraft } = window.__SSLA_DRAFT;
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const wait = window.__SSLA_WAIT || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const host = location.hostname;
   const isKorter = host.includes('korter.ge');
@@ -117,6 +117,17 @@
     if (isVr) {
       persistentPanel = box;
       keepPanelMounted(box);
+      if (isVrListingPage()) {
+        const take = box.querySelector('#kvla-extract');
+        const label = take.textContent;
+        take.disabled = true;
+        take.textContent = 'განცხადება იტვირთება...';
+        // A server-rendered page can be replaced by a second document while
+        // the worker is starting. Do not offer capture on the transient shell.
+        window.__SSLA_WAIT_STABLE(() =>
+          document.readyState === 'complete' && document.querySelector('h1'), 4500, 500)
+          .then(() => { take.disabled = false; take.textContent = label; });
+      }
     }
     updateButtonHints();
     return box;
@@ -156,15 +167,23 @@
   }
 
 
+  let capturing = false;
   async function extractAndSave() {
+    if (capturing) return;
+    capturing = true;
+    panel().querySelector('[data-form-links]')?.remove();
     try {
       if (!isListingPage()) throw new Error('ჯერ გახსენი Korter/VRGeorgia/VHome განცხადების გვერდი.');
       status('ვაგროვებ განცხადებას...', 'working');
       const listing = extractGenericListing();
+      const page = location.pathname;
+      const pageId = isVr && page.match(/(?:-|\/)(\d{4,})\/?$/)?.[1];
+      if (pageId && String(listing.sourceListingId) !== pageId) throw new Error('გვერდზე ჯერ სხვა განცხადების მონაცემებია. დაელოდეთ ჩატვირთვას.');
       if (isVr && listing.images.length) {
         const retries = await window.__SSLA_VR_RETRIES(listing.images, readVrListingSchema()).catch(() => ({}));
         if (Object.keys(retries).length) listing.raw.photoRetries = retries;
       }
+      if (page !== location.pathname) throw new Error('განცხადება შეიცვალა. აირჩიეთ მიმდინარე განცხადება.');
       await saveDraft(listing);
       const projectNotice = listing.raw?.sourceKind === 'korter_project'
         ? '\n\nშესამოწმებელია: ეს Korter-ის პროექტის გვერდია. ფასი, ფართი და ოთახები აღებულია ყველაზე იაფი ხელმისაწვდომი ტიპის „-დან“ მნიშვნელობებიდან.'
@@ -172,29 +191,31 @@
       const photoNotice = listing.raw?.photoCount > listing.images.length
         ? '\n\nშესამოწმებელია: აღებულია ' + listing.images.length + '/' + listing.raw.photoCount + ' ფოტო.' : '';
       status(summary(listing) + projectNotice + photoNotice + '\n\nDraft შენახულია.', projectNotice || photoNotice ? 'warning' : 'success');
-      window.__SSLA_LOG_UI.destinations(panel(), listing);
+      window.__SSLA_LOG_UI.destinations(panel(), listing, next => status(summary(next)));
     } catch (error) {
       status('შეცდომა: ' + (error.message || error), 'error');
-    }
+    } finally { capturing = false; }
   }
 
   async function previewDraft() {
     let draft;
-    try { draft = await getDraft(); }
+    try { draft = await getDraft({box:panel(), status}); }
     catch (error) { return status('შეცდომა: ' + error.message, 'error'); }
     status(draft ? summary(draft) + '\n\n' + JSON.stringify(draft, null, 2).slice(0, 2500) : 'Draft არ არის შენახული');
   }
 
-  async function fillFromDraft() {
+  async function fillFromDraft(event, auto) {
     if (transfer.busy) return;
     transfer.busy = true;
     try {
       if (!isCreatePage()) throw new Error('ჯერ გახსენი Korter create ან VRGeorgia/VHome upload გვერდი.');
-      const listing = await getDraft();
+      const listing = await getDraft({box:panel(), status, auto, inspect:formState});
       if (!listing) throw new Error('Draft ვერ მოიძებნა. ჯერ რომელიმე listing-ზე დააჭირე "განცხადების აღება".');
+      if (formState() === 'occupied') return window.__SSLA_DRAFT.offerReplace(status, listing, formState, ref => fillFromDraft(null, ref), auto);
       status('ვავსებ ფორმას...\n' + summary(listing), 'working');
       const result = await window.__SSLA_REVIEW(review => isVr ? fillVrGeorgia(listing, review) : fillKorter(listing, review));
-      window.__SSLA_LOG_UI.showResult(result, status, panel());
+      if (!isVr && auto?.startedAt) result.totalMs = Date.now() - auto.startedAt;
+      return window.__SSLA_LOG_UI.showResult(result, status, panel());
     } catch (error) {
       status('შეცდომა: ' + (error.message || error), 'error');
     } finally {
@@ -219,8 +240,8 @@
     const filled = [], skipped = [];
     const previousId = clean(document.getElementById('externalId')?.value);
     const sourceId = clean(listing.sourceListingId);
-    if (previousId && sourceId !== previousId && korterImagePreviewCount()) {
-      throw new Error('Korter: სხვა განცხადების ფოტოებია (#' + previousId + '). ჯერ გახსენი ცარიელი ფორმა.');
+    if (korterImagePreviewCount() || (previousId && sourceId !== previousId)) {
+      throw new Error('Korter: შესაძლოა სხვა განცხადების მონაცემებია. ჯერ გაასუფთავეთ ფორმა.');
     }
     const propertyType = mapKorterPropertyType(listing);
     await ensureKorterCategory(listing, filled, skipped);
@@ -233,6 +254,7 @@
     const citySelected = await fillKorterCity(listing.location || 'თბილისი', filled, skipped);
     const korterAddress = resolveKorterMappedAddress(listing);
     const houseNumber = normalizeKorterHouseNumber(listing.houseNumber || houseNumberFromStreet(listing.street));
+    window.__SSLA_DRAFT.phase?.('street');
     const streetSelected = citySelected && await fillKorterMappedStreet(korterAddress, filled, skipped, review.canRecover);
     if (streetSelected && houseNumber && korterHasHouseNumber(houseNumber)) {
       filled.push('სახლის ნომერი: ' + houseNumber);
@@ -245,6 +267,7 @@
     } else if (houseNumber) {
       skipped.push('სახლის ნომერი: ქუჩის დადასტურებას ელოდება');
     }
+    window.__SSLA_DRAFT.phase?.('fields');
     if (propertyType === 'ბინა') openKorterApartmentSection();
     await wait(350);
     if (propertyType === 'ბინა') {
@@ -1280,6 +1303,7 @@
       : 'unmatched';
     return [
       'წყარო: ' + (l.source || '-'),
+      'ID: ' + (l.sourceListingId || '-'),
       'სათაური: ' + (l.title || '-'),
       'ტიპი: ' + (l.propertyType || '-') + (l.commercialType ? ' / ' + l.commercialType : ''),
       'გარიგება: ' + (l.dealType || '-'),
@@ -1635,7 +1659,8 @@
 
   function englishStreetToGeorgianVariants(value) {
     const raw = clean(value);
-    if (!/[A-Za-z]/.test(raw)) return [];
+    // Roman lane numbers do not make a Georgian street name English.
+    if (!/[A-Za-z]/.test(raw) || /[ა-ჰ]/u.test(raw)) return [];
     const noNumber = raw.replace(/\s+\d+[\wა-ჰ-]*$/u, '');
     const bases = [dropEnglishStreetSuffix(noNumber)];
     const out = [];
@@ -1794,6 +1819,43 @@
   }
 
   panel();
+  // VHome can reload the document during hydration after a successful capture.
+  // Restore only this exact listing, never auto-run an earlier command.
+  if (isListingPage() && globalThis.chrome?.runtime?.id) {
+    const restore = draft => {
+      if (capturing || !draft?.sourceUrl || !draft.raw?.extractedAt || !isListingPage()) return;
+      if (draft.sourceUrl.split('#')[0] !== location.href.split('#')[0]) return;
+      if (isVr && !location.pathname.endsWith(String(draft.sourceListingId))) return;
+      status(summary(draft) + '\n\nDraft შენახულია.', 'success');
+      window.__SSLA_LOG_UI.destinations(panel(), draft, next => status(summary(next)));
+    };
+    chrome.storage.local.get('ssListingAssistantDraft').then(state => {
+      if (Date.now() - Date.parse(state.ssListingAssistantDraft?.raw?.extractedAt) < 120000 &&
+          !panel().querySelector('[data-form-links]')) restore(state.ssListingAssistantDraft);
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local') restore(changes.ssListingAssistantDraft?.newValue);
+    });
+  }
   window.addEventListener('popstate', () => setTimeout(updateButtonHints, 300));
   setInterval(updateButtonHints, 1500);
+  function formState() {
+    if (!isCreatePage()) return;
+    const root = document.querySelector('main') || document.body;
+    if (/ავტორიზაცია საჭიროა|შედით ანგარიშში|sign in to continue/i.test(root.innerText)) return 'login';
+    if (isVr) {
+      if (!/ტიპი და გარიგება/.test(root.innerText) || !/ძირითადი ინფორმაცია/.test(root.innerText)) return;
+      if (/[1-9]\d*\s*\/\s*7\b|[1-9]\d*\s*ფოტო/.test(root.innerText)) return 'occupied';
+    } else {
+      if (korterImagePreviewCount() || document.querySelector('#externalId')?.value) return 'occupied';
+      if (!document.querySelector('input[name="custom.geoObjectSearch"],#area,#externalId') &&
+          ![...root.querySelectorAll('button')].some(el => /ობიექტის ტიპი/.test(el.innerText))) return;
+    }
+    // Korter seeds Tbilisi and the promotion rank even on a new blank form.
+    const defaults = el => !isVr && el.tagName === 'INPUT' &&
+      ((el.name === 'custom.geoObjectSearch' && clean(el.value) === 'თბილისი') ||
+       (el.name === 'position' && /^\d+$/.test(el.value) && clean(el.parentElement.innerText) === 'ადგილი'));
+    return window.__SSLA_DRAFT.hasValues(root, defaults) ? 'occupied' : 'ready';
+  }
+  if (isCreatePage()) window.__SSLA_DRAFT.autoFill(status, formState, auto => fillFromDraft(null, auto));
 })();

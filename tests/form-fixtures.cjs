@@ -128,6 +128,11 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
     for (const url of photos) await page.route(url, route => route.fulfill(imageResponse));
     await page.route('https://new-cdn.korter.ge/photo/**', route => route.fulfill(imageResponse));
     await page.goto(url);
+    await page.evaluate(({draft,photos})=>{
+      const saved={...draft, sourceListingId:'100588', images:photos};
+      Object.defineProperty(window.chrome,'storage',{value:{local:{get:async()=>({ssListingAssistantDraft:saved})}}});
+      window.savedKorter=saved;
+    },{draft,photos});
     await inject(page, version, true);
     const result = await page.evaluate(async ({ draft, photos, drop, existing, delay, batchLimit, reject, changeGallery }) => {
       const price = document.querySelector('#price');
@@ -140,11 +145,38 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
         if (price.value) price.value = String(Math.round(Number(price.value) / 2.59));
       };
       const gallery = document.querySelector('#gallery');
+      let retries=0, deletes=0;
       function addPreview(file) {
         const card = document.createElement('div');
-        card.dataset.isUploadError = String(parseInt(file.name,10) === reject);
+        const fail = typeof reject==='string' ? parseInt(file.name,10)<=5 : parseInt(file.name,10) === reject;
+        card.dataset.isUploadError = String(fail);
+        if (fail && typeof reject==='string') {
+          const icons=['icons','rotate'].includes(reject);
+          const remove=document.createElement(icons?'div':'button'),retry=document.createElement(icons?'div':'button');
+          if (icons) {
+            const shape=reject==='rotate'?'M10.293 1.707 11.707.293 15.414 4':'M2 12 A10 10 0 1 1 12 22 L12 20';
+            retry.innerHTML='<svg width="24" height="24"><path d="'+shape+'"/></svg>';
+            remove.innerHTML='<svg width="24" height="24"><path d="M13 3h-2v2H5v2h14V5h-6zM5.921 8H18.08l-.985 13H6.906zm2.158 2 .681 9h6.48l.681-9z"/></svg>';
+          } else {
+            remove.textContent='Delete';
+            retry.textContent=reject==='unknown'?'Rotate':'Retry upload';
+          }
+          remove.onclick=()=>deletes++;
+          retry.onclick=()=>{
+            retries++;
+            if(reject==='recover'||reject==='icons') setTimeout(()=>card.dataset.isUploadError='false',100);
+          };
+          const bar=document.createElement('div');
+          if (icons) bar.append(retry,remove);
+          else bar.append(remove,retry);
+          card.append(bar);
+        }
         const image = document.createElement('img');
         image.src = 'https://new-cdn.korter.ge/photo/' + file.name;
+        if (changeGallery === 'collage' && file.name === '01.png') {
+          image.src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+          gallery.append('როგორც ჩანს, თქვენი ზოგიერთი ფოტო კოლაჟია.');
+        }
         card.append(image);
         gallery.append(card);
       }
@@ -165,6 +197,7 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
             if(changeGallery===true) addPreview({name:'unexpected.png'});
             if(changeGallery==='swap') setTimeout(()=>{gallery.querySelector('img').src='https://new-cdn.korter.ge/photo/replacement.png';},450);
             if(changeGallery==='id') setTimeout(()=>{document.querySelector('#externalId').value='another';},450);
+            if(changeGallery==='draft') window.savedKorter.sourceListingId='next';
           }, changes===1 ? delay : 50);
         }
       });
@@ -177,25 +210,34 @@ async function checkKorter(browser, { drop = true, existing = false, version = '
       });
       const filled = [], skipped = [];
       const amount = await window.testKorterPrice(draft, skipped);
-      if(changeGallery==='id'){
+      if(changeGallery!=='missingId'){
         const id=document.createElement('input');
         id.id='externalId';
         id.value='100588';
         document.body.append(id);
       }
       await window.testKorterPhotos({ ...draft, sourceListingId:'100588', images: photos }, filled, skipped, {max:30});
-      return { amount, price: price.value, beforeSwitch, drops, changes, decoyChanges, filled, skipped, sent, previews: gallery.querySelectorAll('img').length };
+      return { amount, price: price.value, beforeSwitch, drops, changes, decoyChanges, filled, skipped, sent, retries, deletes, previews: gallery.querySelectorAll('img').length };
     }, { draft, photos, drop, existing, delay, batchLimit, reject, changeGallery });
     assert.deepEqual(result.amount, { currency: 'USD', amount: 54500 });
     assert.equal(result.price, '54500');
     assert.equal(result.beforeSwitch, '');
     assert.equal(result.decoyChanges, 0);
+    assert.equal(result.deletes,0);
+    assert.equal(result.retries,['recover','persistent','icons'].includes(reject)?5:0);
     assert.equal(drop ? result.changes : result.drops, 0);
     if (existing) {
       assert.equal(result.sent.length,0);
       assert.equal(result.previews,1);
       assert.match(result.skipped.join(), /ფორმაში უკვე არის ფოტოები/u);
-    } else if (reject || changeGallery) {
+    } else if (changeGallery==='collage') {
+      assert.equal(result.filled.length,0);
+      assert.match(result.skipped.join(),/8\/9/);
+      assert.deepEqual(result.sent,photos.map((_,i)=>String(i+1).padStart(2,'0')+'.png'));
+    } else if (changeGallery==='missingId') {
+      assert.equal(result.changes,0);
+      assert.match(result.skipped.join(),/შეიცვალა/);
+    } else if ((reject && !['recover','icons'].includes(reject)) || changeGallery) {
       assert.equal(result.changes,1);
       assert.equal(result.filled.length,0);
       assert.match(result.skipped.join(),reject ? /უარყო/ : changeGallery===true ? /ზედმეტი/ : /შეიცვალა/);
